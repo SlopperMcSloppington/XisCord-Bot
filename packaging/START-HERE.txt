@@ -1,4 +1,4 @@
-XisCord-Bot 3.0.0      Void Linux x86_64 glibc
+XisCord-Bot 3.0.1      Void Linux x86_64 glibc
 Native Qt 5 and Rust
 
 Sign in with a Discord bot token or use Offline preview without an account.
