@@ -1,0 +1,22 @@
+name: V3 regression tests
+on:
+  push:
+    branches: [fix/v3-review]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get install -y --no-install-recommends qtbase5-dev libqt5svg5 qt5-image-formats-plugins libssl-dev libsecret-1-dev libglib2.0-dev glib-networking libsoup-3.0-dev libpulse-dev libopus-dev
+      - name: Compile desktop client and run storage and native tests
+        run: make -j3 CXXFLAGS=-O1 build/bot/xiscord-bot build/bot_test check-store check-native
+      - name: Build voice worker and run Qt and Rust fixtures
+        run: make -j3 CXXFLAGS=-O1 test
