@@ -162,6 +162,69 @@ struct StoreCheck {
 };
 struct VoiceCheck {
     using P=VoiceController::Phase;
+    static void emoji(){
+        MessageText line("Hi ❤️ there");
+        CHECK(line.textFormat()==Qt::PlainText && line.text()=="Hi :heart: there");
+        line.resetSimple("🔥");CHECK(line.text()==":fire:");
+        line.resetSimple("no emoji");CHECK(line.text()=="no emoji");
+        MessageText named("left <:heart:123> **<a:happy_dance:456>** right 😂");
+        CHECK(named.text()=="left :heart: <b>:happy_dance:</b> right :joy:");
+        MessageText quote("see <:a_b_c:987> :a_b_c: ❤️",true);
+        CHECK(quote.text()=="see :a_b_c: :a_b_c: :heart:");
+        MessageText hidden("before ||<a:private_emoji:123> ❤️|| after");
+        CHECK(!hidden.text().contains("private_emoji") && !hidden.text().contains(":heart:"));
+        CHECK(hidden.text().contains("before") && hidden.text().contains("after"));
+        hidden.linkActivated("spoiler:1");
+        CHECK(hidden.text()=="before :private_emoji: :heart: after");
+        MessageText literal("left `<:example:9>` <img src=x> ❤️ right");
+        CHECK(!literal.text().contains("<img") && literal.text().contains("&lt;:example:9&gt;"));
+        CHECK(literal.text().endsWith(":heart: right"));
+        CHECK(emojiLabels(searchableText("hi <:wave:89> ❤️ ||<:secret:12>||"))=="hi :wave: :heart: [SPOILER]");
+        std::puts("PASS  Emoji labels in text, markup, quotes, spoilers, search and recycled rows");
+    }
+    static void avatars(VoiceController *v,FixtureNetwork *http){
+        const QString bot="/avatars/1/bot_photo.png",profile="/avatars/31/iris.png",
+            guild="/guilds/10/users/31/avatars/a_override.png",slow="/avatars/31/slow.png";
+        auto painted=[](QListWidget *list,int role,const QString &uid,const QColor &color){
+            for(int i=0;i<list->count();++i){
+                auto row=list->item(i);
+                if(row->data(role).toString()!=uid || row->icon().isNull())continue;
+                auto img=row->icon().pixmap(20,20).toImage();
+                return img.pixelColor(img.width()/2,img.height()/2).rgb()==color.rgb();
+            }
+            return false;
+        };
+        auto sidebar=[&](QString uid,QString path){
+            return painted(v->roomList,Qt::UserRole+2,uid,http->photos.value(path));
+        };
+        FixtureGateway::until([&]{return sidebar("1",bot) && sidebar("31",profile);});
+        CHECK(!http->avatarPaths.contains("/avatars/32/unused.png"));
+        v->showPeople();
+        CHECK(painted(v->people,Qt::UserRole,"31",http->photos.value(profile)));
+        auto state=[&](Obj member){
+            v->dispatch("VOICE_STATE_UPDATE",{{"guild_id","10"},{"channel_id","99"},
+                {"user_id","31"},{"member",member}});
+        };
+        state({{"user",Obj{{"id","31"},{"avatar","slow"}}}});
+        FixtureGateway::until([&]{return http->avatarPaths.contains(slow);});
+        state({{"avatar","a_override"},{"user",Obj{{"id","31"},{"avatar","iris"}}}});
+        state({}); // Mute-only update, with no profile data.
+        FixtureGateway::until([&]{return sidebar("31",guild);});
+        wait(160);
+        CHECK(sidebar("31",guild) && painted(v->people,Qt::UserRole,"31",http->photos.value(guild)));
+        state({{"avatar",QJsonValue::Null}});
+        FixtureGateway::until([&]{return sidebar("31",profile);});
+        CHECK(http->avatarPaths.count(profile)==1 && http->avatarPaths.count(bot)==1);
+        CHECK(Media::userPhoto({{"id","4194304"},{"avatar",QJsonValue::Null}}).endsWith("/embed/avatars/1.png"));
+        CHECK(Media::userPhoto({{"id","31"},{"avatar","bad/hash"}}).isEmpty());
+        CHECK(Media::guildPhoto("10","31","a_bad?x").isEmpty());
+        v->chat->setLowMemory(true);wait();
+        CHECK(!sidebar("31",profile) && !painted(v->people,Qt::UserRole,"31",http->photos.value(profile)));
+        v->chat->setLowMemory(false);
+        FixtureGateway::until([&]{return sidebar("31",profile);});
+        v->peoplePanel->close();wait();
+        std::puts("PASS  Voice avatars, server overrides, partial events, late images and shared cache");
+    }
     static void testLogin(){
         Window login;
         login.show();wait();
@@ -209,9 +272,17 @@ struct VoiceCheck {
         chat->findText->setText("a");wait();
         chat->channels->setCurrentItem(chat->channelItems.value("80001"));wait();
         CHECK(!chat->findPanel->isVisible() && chat->emptyPanel->isVisible());
-        chat->editor->setPlainText("Test message");
+        const QString source="Test ❤️ message <:party_blob:123> end";
+        chat->editor->setPlainText(source);
         chat->sendButton->click();wait(140);
         CHECK(!chat->rows.isEmpty() && !chat->emptyPanel->isVisible() && ws.opens==0);
+        CHECK(chat->rows.last()["content"].toString()==source);
+        auto row=chat->rendered.value(id(chat->rows.last()));
+        CHECK(row && row->isVisible());
+        auto label=row->findChild<QLabel*>("body");
+        CHECK(label && label->isVisible() && label->height()>0 && label->text()=="Test :heart: message :party_blob: end");
+        chat->findText->setText(":heart:");CHECK(chat->matches.size()==1);
+        chat->findText->setText("❤️");CHECK(chat->matches.size()==1);
         auto cat=chat->channels->item(0);
         CHECK(cat && cat->data(Qt::UserRole+7).isValid());
         chat->collapseSection(cat);CHECK(chat->channels->item(2)->isHidden());
@@ -320,6 +391,13 @@ struct VoiceCheck {
         auto http=new FixtureNetwork;
         auto session=new Session(&window,http);
         if(scenario==IntentDenied){session->messageContent=true;ws.intents=34433;}
+        if(scenario==Call){
+            http->demo.me["avatar"]="bot_photo";
+            http->photos={{"/avatars/1/bot_photo.png",QColor("#a79016")},
+                          {"/avatars/31/iris.png",QColor("#4951db")},
+                          {"/avatars/31/slow.png",QColor("#da4477")},
+                          {"/guilds/10/users/31/avatars/a_override.png",QColor("#21be91")}};
+        }
         http->noServers=scenario==NoServers;
         bool login=false;
         session->login(scenario==Call?" Bot synthetic.test.credential ":"synthetic.test.credential",[&](Response r){login=r.ok();});
@@ -436,8 +514,12 @@ struct VoiceCheck {
         v->button->click();wait();CHECK(!v->roomList->isVisible());
         v->button->click();wait();CHECK(v->roomList->isVisible());
         v->snapshot({{"id","10"},{"voice_states",Array{
-            Obj{{"channel_id","99"},{"user_id","31"},{"member",Obj{{"nick","Iris"}}}}
+            Obj{{"channel_id","99"},{"user_id","31"}}
+        }},{"members",Array{
+            Obj{{"nick","Iris"},{"user",Obj{{"id","31"},{"avatar","iris"}}}},
+            Obj{{"user",Obj{{"id","32"},{"avatar","unused"}}}}
         }}});
+        CHECK(v->occupants.value("10").size()==1);
         chat->editor->setPlainText("unsent draft");
         auto clickRoom=[&](QString cid){
             wait();
@@ -473,6 +555,7 @@ struct VoiceCheck {
         CHECK(v->mic->accessibleName()=="Mute" && v->labelSub->text().contains("Mic on"));
         CHECK(chat->editor->toPlainText()=="unsent draft" && chat->channel=="80001");
         CHECK(v->members.value("31")=="Iris");
+        avatars(v,http);
         v->receiveWorker("speaking 31");v->receiveWorker("ping 21");wait();
         CHECK(v->strip->isVisible() && v->strip->parentWidget()==chat->middle);
         CHECK(v->labelTop->text()=="Voice connected" && v->roomList->count()==5);
@@ -507,10 +590,14 @@ struct VoiceCheck {
         CHECK(v->muted && ws.states.last()["self_mute"].toBool());
         v->receiveWorker("securing");v->receiveWorker("group-retry");v->receiveWorker("ready");
         CHECK(v->muted && v->audioMode()=="muted\n");
-        auto row=http->demo.request(route(chat->channel),"POST",{{"content","private server message"}},{}).data.toObject();
+        const auto emojiRequests=http->emojiPaths.size();
+        auto row=http->demo.request(route(chat->channel),"POST",{{"content","private ❤️ server <:wave:784> message"}},{}).data.toObject();
         row["guild_id"]="10";dispatch(3,"MESSAGE_CREATE",row);
         FixtureGateway::until([&]{return !chat->rows.isEmpty() && id(chat->rows.last())==id(row);});
         CHECK(ws.opens==1 && ws.identifies==1 && chat->live && !chat->poll.isActive());
+        FixtureGateway::until([&]{return chat->rendered.contains(id(row));});
+        auto body=chat->rendered.value(id(row))->findChild<QLabel*>("body");
+        CHECK(body && body->text()=="private :heart: server :wave: message" && http->emojiPaths.size()==emojiRequests);
         diagnostics::show(chat);wait();
         auto panel=chat->findChild<QDialog*>("liveDiagnostics");
         CHECK(panel && panel->isVisible());
@@ -683,7 +770,7 @@ int main(int argc,char **argv){
     });
     app.setQuitOnLastWindowClosed(false);configure(app);
     app.setApplicationVersion(xiscordVersion);
-    VoiceCheck::testLogin();VoiceCheck::preview();
+    VoiceCheck::emoji();VoiceCheck::testLogin();VoiceCheck::preview();
     auto stream=std::tmpfile(),duplicate=std::tmpfile();
     CHECK(stream && duplicate);
     diagnostics::start(stream,duplicate,true);

@@ -40,7 +40,8 @@ public:
 class FixtureNetwork final : public QNetworkAccessManager {
 public:
     Demo demo;
-    QStringList paths,avatarPaths;
+    QStringList paths,avatarPaths,emojiPaths;
+    QHash<QString,QColor> photos;
     int force=0,lag=1,postFailure=0;
     bool noServers=false;
     int guildCount=0;
@@ -59,7 +60,16 @@ public:
         CHECK(url.scheme()=="https");
         if(url.host()=="cdn.discordapp.com") {
             CHECK(!req.hasRawHeader("Authorization"));
-            if(url.path().startsWith("/avatars/")) avatarPaths.append(url.path());
+            if(url.path().startsWith("/emojis/"))emojiPaths.append(url.path());
+            if(url.path().contains("/avatars/")){
+                const auto path=url.path();
+                avatarPaths.append(path);
+                if(photos.contains(path)){
+                    QImage image(40,40,QImage::Format_RGB32);image.fill(photos.value(path));
+                    QBuffer png;CHECK(png.open(QIODevice::WriteOnly) && image.save(&png,"PNG"));
+                    return new FixtureReply(this,op,req,200,png.data(),path.endsWith("/slow.png")?120:1);
+                }
+            }
             if(url.path().endsWith("original.png")) return new FixtureReply(this,op,req,200,originalBytes);
             return new FixtureReply(this,op,req,200,"fixture");
         }

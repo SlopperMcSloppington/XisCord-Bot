@@ -30,6 +30,7 @@ inline bool less_id(View a, View b) {
 }
 inline bool positive(View s) { return digits(s) && number(s) != "0"; }
 
+std::u32string emoji_labels(std::u32string_view text);
 bool allowed_request(View path, View method);
 struct Result {
     const char* category;

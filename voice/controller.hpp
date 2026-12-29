@@ -43,7 +43,12 @@ private:
     QWidget *strip=nullptr;
     QLabel *labelTop=nullptr,*labelSub=nullptr,*elapsed=nullptr;
     QPushButton *mic=nullptr,*deafen=nullptr,*hangup=nullptr,*again=nullptr;
-    struct Occupant {QString room,name;bool muted;};
+    struct Occupant {
+        QString room,name,photo,serverPhoto;
+        bool muted=false;
+        void update(const QString &guild,const QString &uid,const Obj &profile);
+    };
+    QString participantPhoto(const QString &uid) const;
     QHash<QString,QHash<QString,Occupant>> occupants;
     int occupantCount=0;
     QBoxLayout *sidebar=nullptr,*mainColumn=nullptr;

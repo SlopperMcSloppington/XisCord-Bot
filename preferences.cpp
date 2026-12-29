@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "window.hpp"
 #include "profile.hpp"
+#include "voice/controller.hpp"
 
 void setTheme(QString name,QString accent) {
     QFile f(rootPath()+"/theme.qss");
@@ -145,6 +146,7 @@ void Chat::setLowMemory(bool enabled) {
     preferences.setValue("lowMemory",enabled);
     economy->setChecked(enabled);
     media->setEconomy(enabled);
+    if(voice)voice->selected();
     auto next=rows;
     if(next.size()>rowLimit()) {
         auto ids=visibleIds();
@@ -190,7 +192,8 @@ void Chat::findMessages(bool navigate) {
     matches.clear();matchPosition=-1;
     if(!query.isEmpty()) for(const auto &m:std::as_const(rows)) {
         const auto s=searchableText(m["content"].toString());
-        if(s.contains(query,Qt::CaseInsensitive) || display(m["author"].toObject()).contains(query,Qt::CaseInsensitive))
+        if(s.contains(query,Qt::CaseInsensitive) || emojiLabels(s).contains(query,Qt::CaseInsensitive) ||
+           display(m["author"].toObject()).contains(query,Qt::CaseInsensitive))
             matches<<id(m);
     }
     if(matches.isEmpty()) {

@@ -187,10 +187,7 @@ void VoiceController::dispatch(QString kind,const Obj &e,bool replay){
         if(!validId(uid)||target.guild!=gid||!requested||
            (phase!=Phase::Joining&&phase!=Phase::Waiting&&phase!=Phase::Active))return;
         if(cid!=target.channel){removeMember(uid);return;}
-        const auto profile=e["member"].toObject();
-        QString name=profile["nick"].toString();
-        if(name.isEmpty()&&profile.contains("user"))name=display(profile["user"].toObject());
-        member(uid,name);
+        member(uid);
         if(members.contains(uid)){
             if(e["mute"].toBool()||e["self_mute"].toBool()||e["suppress"].toBool())quiet.insert(uid);
             else quiet.remove(uid);
@@ -199,6 +196,7 @@ void VoiceController::dispatch(QString kind,const Obj &e,bool replay){
         return;
     }
     if(kind=="VOICE_STATE_UPDATE"&&e["user_id"].toString()==user){
+        if(gid==target.guild && peoplePanel)refreshPeople();
         if(e["channel_id"].isNull()){
             if(!awaitingLeave.isEmpty()){
                 if(awaitingLeave==gid){

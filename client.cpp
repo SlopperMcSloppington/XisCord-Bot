@@ -333,7 +333,7 @@ QNetworkReply *Session::requestOriginal(const QString &url) {
     return http()->get(safeRequest(url));
 }
 void Session::download(QString url,Download done,bool avatar) {
-    static const QRegularExpression icon(R"(\Ahttps://cdn\.discordapp\.com/(avatars|icons)/[0-9]{1,20}/[A-Za-z0-9_]+\.png\?size=128\z)");
+    static const QRegularExpression icon(R"(\Ahttps://cdn\.discordapp\.com/(?:(?:(?:avatars|icons)/[0-9]{1,20}|guilds/[0-9]{1,20}/users/[0-9]{1,20}/avatars)/[A-Za-z0-9_]{1,128}\.png\?size=128|embed/avatars/[0-5]\.png)\z)");
     if(demo || !(avatar?icon.match(url).hasMatch():previewUrl(url))) {done({});return;}
     // Never forward session headers, cookies or redirects to media hosts.
     drain(http()->get(safeRequest(url)),avatar?524288:xc::preview_limit,[done](int s,bool ok,QByteArray b){

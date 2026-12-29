@@ -5,7 +5,7 @@
 #include <algorithm>
 
 namespace {
-enum { Room=Qt::UserRole, Guild, Person, Badge, Current, Talking, Silent, Preview };
+enum { Room=Qt::UserRole, Guild, Person, Badge, Current, Talking, Silent };
 // A room is an explicit action. Keyboard navigation on its own must never
 // connect the microphone or change the current text channel.
 class VoiceRow final:public QStyledItemDelegate {
@@ -35,7 +35,7 @@ public:
             symbolIcon("speaker",c).paint(p,QRect(left,y-10,20,20));left+=28;
         }else{
             left+=18;
-            p->drawPixmap(left,y-10,20,20,circle(20,title,uid));
+            m.data(Qt::DecorationRole).value<QIcon>().paint(p,QRect(left,y-10,20,20));
             if(talking){
                 p->setPen(QPen(c,1.6));p->setBrush(Qt::NoBrush);p->drawEllipse(QPoint(left+10,y),11,11);
             }
@@ -97,7 +97,44 @@ void VoiceController::catalogue(QString guild,const Array &items){
     }
     sortRooms();refreshRooms();
 }
-void VoiceController::selected(){scheduleRooms();}
+void VoiceController::selected(){
+    if(peoplePanel)refreshPeople();
+    scheduleRooms();
+}
+void VoiceController::Occupant::update(const QString &guild,const QString &uid,const Obj &profile){
+    const auto account=profile["user"].toObject();
+    if(account.contains("id") && id(account)!=uid)return;
+    if(profile.contains("nick") || name.isEmpty()){
+        auto label=profile["nick"].toString().simplified();
+        if(label.isEmpty() && (account.contains("username") || account.contains("global_name")))
+            label=display(account).simplified();
+        if(!label.isEmpty())name=label.left(64);
+    }
+    // Voice updates can contain only mute flags. Keep existing photos until
+    // an explicit change, including a null server override, arrives.
+    if(id(account)==uid && account.contains("avatar"))photo=Media::userPhoto(account);
+    if(profile.contains("avatar"))serverPhoto=Media::guildPhoto(guild,uid,profile["avatar"].toString());
+}
+QString VoiceController::participantPhoto(const QString &uid) const {
+    if(uid.isEmpty())return {};
+    const auto group=occupants.constFind(target.guild);
+    if(group!=occupants.cend()){
+        const auto person=group->constFind(uid);
+        if(person!=group->cend() && person->room==target.channel){
+            if(!person->serverPhoto.isEmpty())return person->serverPhoto;
+            if(!person->photo.isEmpty())return person->photo;
+        }
+    }
+    if(uid==user)return Media::userPhoto(chat->me);
+    // The audio worker can report an ID before the associated voice state.
+    if(chat->server==target.guild){
+        for(auto it=chat->rows.crbegin();it!=chat->rows.crend();++it){
+            const auto author=it->value("author").toObject();
+            if(id(author)==uid)return Media::userPhoto(author);
+        }
+    }
+    return {};
+}
 void VoiceController::rememberState(const QString &guild,const Obj &e){
     const auto uid=e["user_id"].toString(),cid=e["channel_id"].toString();
     if(!validId(guild)||!validId(uid)||(!validId(cid)&&!e["channel_id"].isNull()))return;
@@ -110,12 +147,10 @@ void VoiceController::rememberState(const QString &guild,const Obj &e){
             if(occupantCount>=8192 || group.size()>=512)return;
             ++occupantCount;
         }
-        const auto profile=e["member"].toObject();
-        auto name=profile["nick"].toString();
-        if(name.isEmpty() && profile["user"].isObject())name=display(profile["user"].toObject());
-        if(name.isEmpty())name=group.value(uid).name;
-        group[uid]={cid,name.simplified().left(64),
-            e["mute"].toBool()||e["self_mute"].toBool()||e["suppress"].toBool()};
+        auto &person=group[uid];
+        person.room=cid;
+        person.muted=e["mute"].toBool()||e["self_mute"].toBool()||e["suppress"].toBool();
+        person.update(guild,uid,e["member"].toObject());
     }
     if(guild==roomsGuild)scheduleRooms();
 }
@@ -124,6 +159,16 @@ void VoiceController::snapshot(const Obj &guild,bool replay){
     if(!enabled||(!online&&!replay)||!validId(gid)||!guild["voice_states"].isArray())return;
     occupantCount-=occupants.take(gid).size();
     for(const auto &v:guild["voice_states"].toArray())rememberState(gid,v.toObject());
+    // The initial snapshot often separates partial voice states from member
+    // records. Retain only the bounded set of participants already in voice.
+    auto group=occupants.find(gid);
+    if(group!=occupants.end())for(const auto &entry:guild["members"].toArray()){
+        const auto profile=entry.toObject();
+        const auto uid=id(profile["user"].toObject());
+        auto person=group->find(uid);
+        if(person!=group->end())person->update(gid,uid,profile);
+    }
+    if(gid==target.guild && peoplePanel)refreshPeople();
     if(gid==roomsGuild)scheduleRooms();
 }
 void VoiceController::scheduleRooms(){
@@ -171,6 +216,7 @@ void VoiceController::refreshRooms(){
             item->setText(name);item->setData(Room,r.channel);item->setData(Guild,r.guild);
             item->setData(Person,uid);item->setData(Badge,badge);item->setData(Current,active);
             item->setData(Silent,silent);item->setData(Talking,!uid.isEmpty()&&speaking.contains(uid));
+            chat->media->listAvatar(item,uid,name,participantPhoto(uid));
             item->setData(Qt::AccessibleTextRole,uid.isEmpty()?name+" · "+tip:name);
             item->setToolTip(tip.toHtmlEscaped());item->setSizeHint({0,h});
         };

@@ -1,4 +1,4 @@
-XisCord-Bot 3.0.1      Void Linux x86_64 glibc
+XisCord-Bot 3.0.2      Void Linux x86_64 glibc
 Native Qt 5 and Rust
 
 Sign in with a Discord bot token or use Offline preview without an account.
@@ -42,6 +42,9 @@ Only bots can connect. The client supports server text and voice channels.
    content, first enable Message Content Intent on the bot's developer
    page. Then open the login gear and select Request Message Content
    intent before logging in.
+
+   Emoji in messages appear as text labels such as :heart:. Copy text
+   and Edit use the original message. Search accepts both forms.
 
 3. Save or remove bot tokens
 
@@ -99,6 +102,10 @@ Only bots can connect. The client supports server text and voice channels.
    stays enabled for that bot after a restart. Retry starts muted and
    keeps deafen on if it was active. Minimising during a room change
    keeps the next room muted until you unmute.
+
+   The voice list and participant window use server or account avatars.
+   Initials appear while loading, when a photo is unavailable or when
+   previews are turned off in low-memory mode.
 
    XisCord stores push-to-talk and the interface scale in options.ini
    alongside its private logs. Scale changes apply on restart. An existing

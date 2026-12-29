@@ -268,6 +268,7 @@ void VoiceController::refreshPeople(){
             row=new QListWidgetItem(people);row->setData(Qt::UserRole,uid);
             row->setToolTip(uid);row->setSizeHint(QSize(0,30));
         }
+        chat->media->listAvatar(row,uid,it.value(),participantPhoto(uid));
         const bool talking=speaking.contains(uid);
         const bool silent=uid==user?(muted||deaf||blocked):quiet.contains(uid);
         row->setText((talking?"●  ":"    ")+it.value()+(talking?"  ·  Speaking":silent?"  ·  Muted":""));
@@ -293,7 +294,7 @@ void VoiceController::showPeople(){
     panel->setAttribute(Qt::WA_DeleteOnClose);
     panel->setWindowTitle("In this call");panel->resize(330,300);
     auto layout=box(panel,false,{14,14,14,14},9);
-    people=new QListWidget;people->setUniformItemSizes(true);layout->addWidget(people,1);
+    people=new QListWidget;people->setIconSize({20,20});people->setUniformItemSizes(true);layout->addWidget(people,1);
     gainText=label({},"name");layout->addWidget(gainText);
     auto line=box(nullptr,true,{},8);layout->addLayout(line);
     gain=new QSlider(Qt::Horizontal);gain->setRange(0,200);gain->setSingleStep(5);

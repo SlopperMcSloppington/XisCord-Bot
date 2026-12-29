@@ -181,6 +181,7 @@ void Chat::pagePins(QDialog *d,QString cid,QString before) {
             if(!validId(id(m)) || m["channel_id"].toString(cid)!=cid) continue;
             auto text=m["content"].toString();
             if(text.contains("||")) text="[SPOILER]";
+            else text=emojiLabels(text);
             if(text.isEmpty()) text="Attachment";
             auto entry=new QListWidgetItem(display(m["author"].toObject())+"   ·   "+text.simplified().left(140),list);
             entry->setData(Qt::UserRole,id(m));

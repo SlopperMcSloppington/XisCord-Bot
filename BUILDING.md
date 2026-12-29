@@ -13,6 +13,14 @@ Keep the contents of `build/bot/` together. Cargo uses the checked-in lockfile a
 
 Use the [setup guide](packaging/START-HERE.txt) for permissions, audio devices, encrypted tokens and diagnostics.
 
+## Emoji data
+
+The build uses a checked-in table. To regenerate it, save [Unicode Emoji 15.1 test data](https://www.unicode.org/Public/emoji/15.1/emoji-test.txt) as `emoji-test.txt` and run
+
+```sh
+python3 tools/generate_emoji.py emoji-test.txt > native/emoji_names.inc
+```
+
 ## Tests
 
 Run `make check-native` with a C++17 compiler to check request validation and background polling without Qt or Rust. For the full suite, install the build dependencies above and run

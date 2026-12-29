@@ -48,7 +48,7 @@ QWidget *Chat::message(const Obj &m,bool compact,bool unread) {
         name->setMaximumWidth(140);
         quote->addWidget(name);
         QString text=parent["content"].toString();
-        auto ref=new MessageText(text.isEmpty()?"Attachment":text.replace('\n',' '),true,media);
+        auto ref=new MessageText(text.isEmpty()?"Attachment":text.replace('\n',' '),true);
         ref->setObjectName("ref");
         const auto refId=id(parent);
         const auto room=m["message_reference"].toObject()["channel_id"].toString(channel);
@@ -108,7 +108,7 @@ QWidget *Chat::message(const Obj &m,bool compact,bool unread) {
         text="Message unavailable · Message Content is off";
     MessageText *body=nullptr;
     if(!text.isEmpty() || (attachments.isEmpty() && embeds.isEmpty())) {
-        body=widget->text=new MessageText(text,false,media,reveals.value(id(m)));
+        body=widget->text=new MessageText(text,false,reveals.value(id(m)));
         body->setObjectName("body");
         bind(body);
         main->addWidget(body);

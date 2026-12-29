@@ -1,6 +1,6 @@
 # XisCord-Bot credits
 
-XisCord 3.0.1 builds on the XisCord Linux 2.0 bot client (Bot 4). The XisCord contributors updated the sign-in screen, channel list, voice controls and local preview on 29 December 2026.
+XisCord 3.0.2 builds on the XisCord Linux 2.0 bot client (Bot 4). The XisCord contributors updated the sign-in screen, channel list, voice controls and local preview on 29 December 2026.
 
 ## Original project, references and voice libraries
 
@@ -22,6 +22,10 @@ The Linux port is based on [Discord Lite at revision 815d344](https://github.com
 The voice design draws on [Abaddon at 7b3a4ff](https://github.com/uowuo/abaddon/tree/7b3a4ff97ae6490a15adaa0a792ea9225c4c9e51) and [Serein at 49d46e8](https://github.com/ViceVerse-cz/Serein/tree/49d46e8b75dc1b8215475f0681282be6d93cd41a). XisCord uses davey for DAVE. The other Discord clients are design references, with no endorsement implied.
 
 Earlier versions also referenced [Serein at 6f75359](https://github.com/ViceVerse-cz/Serein/tree/6f7535996d86b9ff13fe80b6831593fafbb3d96f) for login changes and DM recipient handling, the [community Gateway reference](https://docs.discord.food/gateway/using-gateway) for optional capabilities, and [Discord’s status codes](https://docs.discord.com/developers/topics/opcodes-and-status-codes) for connection errors.
+
+## Emoji names
+
+The message renderer uses a modified table of [Unicode Emoji 15.1 names](https://www.unicode.org/Public/emoji/15.1/emoji-test.txt) © 2023 Unicode, Inc. It combines presentation variants and uses shorter names for common emoji. See Unicode License v3 in [THIRD-PARTY.txt](THIRD-PARTY.txt), entry 96.
 
 ## Notification and voice channel sounds
 

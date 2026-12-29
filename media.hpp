@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "widgets.hpp"
+#include <QtCore/qabstractitemmodel.h>
 struct Frame {
     QImage image;
     QByteArray animation;
@@ -25,7 +26,16 @@ public:
 class Media final : public QObject {
     QCache<QString,Frame> cache{8*1024*1024};
     QCache<QString,QPixmap> photos{256};
-    QHash<QString,QVector<QPointer<QWidget>>> waiting;
+    struct PhotoTarget {
+        QPointer<QWidget> widget;
+        QPersistentModelIndex index;
+        int size;
+        bool current(const QString &url) const;
+        void show(const QPixmap &photo) const;
+    };
+    QHash<QString,QVector<PhotoTarget>> waiting;
+    static bool needsAvatar(const QVector<PhotoTarget> &targets,const QString &url);
+    void loadPhoto(PhotoTarget target,const QString &url,const QString &name,const QString &uid);
     QQueue<QString> icons;
     int active=0,loadingIcons=0;
     QHash<QString,QVector<QPointer<Tile>>> inflight;
@@ -81,6 +91,9 @@ public:
     void schedule();
     void stop();
     void click(Tile *tile);
+    static QString userPhoto(const Obj &user);
+    static QString guildPhoto(const QString &guild,const QString &uid,const QString &hash);
+    void listAvatar(QListWidgetItem *item,const QString &uid,const QString &name,QString url);
     void avatar(QWidget *widget,Obj o,int size,bool guild=false);
     QWidget *attachment(Obj item,bool embed=false,bool shown=false,std::function<void()> onReveal={});
     static Rows embeds(Obj message);

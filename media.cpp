@@ -375,32 +375,79 @@ void Media::click(Tile *t) {
     });
     movie->start();
 }
-void Media::avatar(QWidget *w,Obj o,int size,bool guild) {
-    // A recycled row may have an earlier author's download in flight.
-    w->setProperty("photoUrl",QVariant());
-    auto apply=[w,size](QPixmap pm){
-        if(auto l=qobject_cast<QLabel*>(w)) l->setPixmap(pm);
-        else if(auto b=qobject_cast<QToolButton*>(w)) {b->setIcon(pm);b->setIconSize({size,size});}
-    };
-    const auto hash=o.value(guild?"icon":"avatar").toString();
-    QString url;
-    if(!session->demo && !hash.isEmpty() && validId(id(o)) && hash.size()<=128 && !conserving && !economy) {
-        url=QString("https://cdn.discordapp.com/")+(guild?"icons/":"avatars/")+id(o)+"/"+hash+".png?size=128";
-        if(auto pm=photos.object(url)) {apply(circle(size,{},{},*pm));return;}
+namespace {
+constexpr int PhotoKey=Qt::UserRole+100;
+bool validHash(const QString &hash) {
+    static const QRegularExpression valid(R"(\A[A-Za-z0-9_]{1,128}\z)");
+    return valid.match(hash).hasMatch();
+}
+}
+QString Media::userPhoto(const Obj &person) {
+    const auto uid=id(person);
+    if(!validId(uid))return {};
+    const auto hash=person["avatar"].toString();
+    if(validHash(hash))return "https://cdn.discordapp.com/avatars/"+uid+"/"+hash+".png?size=128";
+    // Only an explicit null means a default avatar. A partial event can omit it.
+    if(!person["avatar"].isNull())return {};
+    const auto discriminator=person["discriminator"].toString().toUInt();
+    const auto index=discriminator?discriminator%5:(uid.toULongLong()>>22)%6;
+    return "https://cdn.discordapp.com/embed/avatars/"+QString::number(index)+".png";
+}
+QString Media::guildPhoto(const QString &guild,const QString &uid,const QString &hash) {
+    if(!validId(uid)||!validId(guild)||!validHash(hash))return {};
+    return "https://cdn.discordapp.com/guilds/"+guild+"/users/"+uid+"/avatars/"+hash+".png?size=128";
+}
+bool Media::PhotoTarget::current(const QString &url) const {
+    if(!widget)return false;
+    if(qobject_cast<QListWidget*>(widget.data()))
+        return index.isValid() && index.data(PhotoKey).toString()==url;
+    return widget->property("photoUrl").toString()==url;
+}
+void Media::PhotoTarget::show(const QPixmap &photo) const {
+    if(auto l=qobject_cast<QLabel*>(widget.data()))l->setPixmap(photo);
+    else if(auto b=qobject_cast<QToolButton*>(widget.data())) {
+        b->setIcon(photo);b->setIconSize({size,size});
+    } else if(auto list=qobject_cast<QListWidget*>(widget.data())) {
+        if(index.isValid())list->model()->setData(index,QIcon(photo),Qt::DecorationRole);
     }
-    apply(circle(size,guild?titleOf(o):display(o),id(o)));
-    if(url.isEmpty()) return;
+}
+void Media::avatar(QWidget *w,Obj o,int size,bool guild) {
+    QString url;
+    if(!session->demo && !conserving && !economy) {
+        const auto hash=o["icon"].toString();
+        if(!guild)url=userPhoto(o);
+        else if(validId(id(o)) && validHash(hash))
+            url="https://cdn.discordapp.com/icons/"+id(o)+"/"+hash+".png?size=128";
+    }
     w->setProperty("photoUrl",url);
-    w->setProperty("photoSize",size);
-    if(!waiting.contains(url)) icons.enqueue(url);
+    loadPhoto({w,{},size},url,guild?titleOf(o):display(o),id(o));
+}
+void Media::listAvatar(QListWidgetItem *item,const QString &uid,const QString &name,QString url) {
+    auto list=item->listWidget();
+    if(!list)return;
+    if(session->demo || conserving || economy)url.clear();
+    // Speaking activity repaints the rows frequently. Bind once per identity,
+    // and invalidate the previous request even if the new row has no photo.
+    const auto key=uid.isEmpty()?QString():url.isEmpty()?uid+":"+name:url;
+    if(item->data(PhotoKey).toString()==key)return;
+    item->setData(PhotoKey,key);
+    if(uid.isEmpty()){item->setIcon({});return;}
+    loadPhoto({list,list->model()->index(list->row(item),0),20},url,name,uid);
+}
+void Media::loadPhoto(PhotoTarget target,const QString &url,const QString &name,const QString &uid) {
+    if(!url.isEmpty())if(auto pm=photos.object(url)) {
+        target.show(circle(target.size,{},{},*pm));return;
+    }
+    target.show(circle(target.size,name,uid));
+    if(url.isEmpty())return;
+    if(!waiting.contains(url))icons.enqueue(url);
     auto &targets=waiting[url];
-    if(!targets.contains(w)) targets.append(w);
+    auto same=[&](const PhotoTarget &old){return old.widget==target.widget && old.index==target.index;};
+    if(std::none_of(targets.cbegin(),targets.cend(),same))targets.append(target);
     nextIcon();
 }
-static bool needsAvatar(const QVector<QPointer<QWidget>> &targets,const QString &url) {
-    return std::any_of(targets.cbegin(),targets.cend(),[&](const auto &w){
-        return w && w->property("photoUrl").toString()==url;
-    });
+bool Media::needsAvatar(const QVector<PhotoTarget> &targets,const QString &url) {
+    return std::any_of(targets.cbegin(),targets.cend(),[&](const auto &t){return t.current(url);});
 }
 void Media::nextIcon() {
     while(!icons.isEmpty() && loadingIcons<3) {
@@ -414,11 +461,7 @@ void Media::nextIcon() {
             if(!frame.image.isNull() && needsAvatar(targets,url) && !self->underPressure() && !self->economy) {
                 auto pm=QPixmap::fromImage(frame.image);
                 self->photos.insert(url,new QPixmap(pm));
-                for(auto w:targets) if(w && w->property("photoUrl").toString()==url) {
-                    auto photo=circle(w->property("photoSize").toInt(),{},{},pm);
-                    if(auto l=qobject_cast<QLabel*>(w.data())) l->setPixmap(photo);
-                    else if(auto b=qobject_cast<QToolButton*>(w.data())) b->setIcon(photo);
-                }
+                for(const auto &t:targets)if(t.current(url))t.show(circle(t.size,{},{},pm));
             }
             QTimer::singleShot(0,self,&Media::nextIcon);
         };

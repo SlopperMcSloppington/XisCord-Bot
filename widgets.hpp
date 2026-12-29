@@ -17,19 +17,15 @@ QString spoilerLink(int index);
 QString searchableText(const QString &content);
 void emojiPicker(QWidget *parent,QPoint pos,std::function<void(Obj)> pick);
 
-class Media;
-QString renderMarkup(QString input,const QHash<QString,QString> &icons={},bool compact=false);
+QString emojiLabels(QString text);
 class MessageText final : public QLabel {
     QStringList parts;
     QSet<int> opened;
-    Media *media=nullptr;
-    QHash<QString,QString> icons;
-    QSet<QString> requested;
     bool compact=false;
     void draw();
 public:
     std::function<void(QString)> revealed;
-    explicit MessageText(QString content,bool quote=false,Media *images=nullptr,QSet<int> expanded={});
+    explicit MessageText(QString content,bool quote=false,QSet<int> expanded={});
     void resetSimple(QString content);
     QSet<int> expandedParts() const {return opened;}
     std::function<void()> jump;
