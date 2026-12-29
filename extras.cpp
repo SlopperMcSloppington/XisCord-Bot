@@ -130,8 +130,9 @@ void Chat::pin(QString mid,bool value) {
     },value?"PUT":"DELETE");
 }
 void Chat::showPins() {
-    if(!validId(channel)) return;
+    if(!validId(channel) || activity.poll.denied) return;
     auto d=new QDialog(this);
+    d->setProperty("historyChannel",channel);
     d->setWindowTitle("Pinned messages");d->setAttribute(Qt::WA_DeleteOnClose);
     d->resize(485,370);
     auto form=box(d,false,{18,16,18,16},9);
@@ -164,11 +165,12 @@ void Chat::pagePins(QDialog *d,QString cid,QString before) {
     more->hide();
     auto routePins=route(cid)+"/pins?limit=50";
     if(!before.isEmpty()) routePins+="&before="+QString::fromLatin1(QUrl::toPercentEncoding(before));
-    session->call(routePins,[this,cid,dialog=QPointer<QDialog>(d)](Response r){
-        if(!dialog || cid!=channel) return;
+    session->call(routePins,[this,cid,version=historyVersion,dialog=QPointer<QDialog>(d)](Response r){
+        if(!dialog || cid!=channel || activity.poll.denied) return;
         auto list=dialog->findChild<QListWidget*>("pins");
         auto info=dialog->findChild<QLabel*>("pinInfo");
         auto more=dialog->findChild<QPushButton*>("olderPins");
+        if(version!=historyVersion){info->setText("Messages changed. Reopen pins to refresh.");return;}
         auto obj=r.data.toObject();
         if(!r.ok() || !obj["items"].isArray()) {info->setText(r.ok()?"Cannot read pins.":r.error);return;}
         list->clear();

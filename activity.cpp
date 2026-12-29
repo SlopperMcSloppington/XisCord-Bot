@@ -126,7 +126,8 @@ void Chat::catchUpBackground(QString sid,QString cid,QString after,QString targe
                 activity.continue_check(cid.toStdString());
             else if(batch.isEmpty() || earlier(id(batch.last()),target))
                 activity.defer_check(cid.toStdString());
-        } else if(channel!=cid && !r.denied()) activity.defer_check(cid.toStdString());
+        } else if(channel!=cid && r.denied()) discardPage(cid);
+        else if(channel!=cid) activity.defer_check(cid.toStdString());
         if(!session->authPaused())background.start(qMax(activity.queued()?2000:8000,session->delay()));
     });
 }
@@ -157,7 +158,23 @@ void Chat::checkBackground() {
 }
 void Chat::gatewayEvent(QString kind,Obj data) {
     auto cid=data["channel_id"].toString();
-    if(kind=="MESSAGE_CREATE") {
+    if(kind=="CHANNEL_DELETE"){
+        const auto removed=id(data);
+        if(!validId(removed))return;
+        discardPage(removed);
+        if(removed==channel)denyHistory("Channel removed.");
+    }else if(kind=="MESSAGE_UPDATE" || kind=="MESSAGE_DELETE" || kind=="MESSAGE_DELETE_BULK"){
+        if(!validId(cid))return;
+        if(kind=="MESSAGE_DELETE_BULK"){
+            QSet<QString> removed;
+            for(const auto &item:data["ids"].toArray())
+                if(validId(item.toString()))removed.insert(item.toString());
+            if(!removed.isEmpty())messageRevision(cid,{},removed);
+        }else if(validId(id(data))){
+            if(kind=="MESSAGE_UPDATE")messageRevision(cid,data,{});
+            else messageRevision(cid,{},{id(data)});
+        }
+    }else if(kind=="MESSAGE_CREATE") {
         auto sid=data["guild_id"].toString(str(activity.server_of(cid.toStdString())));
         incoming(data,sid.isEmpty()?"dm":sid);
         if(channel==cid) nudge();

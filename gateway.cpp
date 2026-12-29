@@ -169,13 +169,13 @@ class Gateway final : public VoiceLink {
             if(!up && !resuming)return;
             if(kind=="GUILD_CREATE"){
                 chat->gatewayEvent(kind,d);
-                if(up)voice->snapshot(d);
+                voice->snapshot(d,resuming);
             }
             if(!validId(d.value("guild_id").toString()))return;
-            if(kind.startsWith("MESSAGE_"))chat->gatewayEvent(kind,d);
-            if(up && (kind=="VOICE_STATE_UPDATE" || kind=="VOICE_SERVER_UPDATE" ||
-               kind=="CHANNEL_DELETE" || kind=="CHANNEL_CREATE" || kind=="CHANNEL_UPDATE"))
-                voice->dispatch(kind,d);
+            if(kind.startsWith("MESSAGE_") || kind=="CHANNEL_DELETE")chat->gatewayEvent(kind,d);
+            if(kind=="VOICE_STATE_UPDATE" || (up && kind=="VOICE_SERVER_UPDATE") ||
+               kind=="CHANNEL_DELETE" || kind=="CHANNEL_CREATE" || kind=="CHANNEL_UPDATE")
+                voice->dispatch(kind,d,resuming);
         }
     }
     void onlineShared(){

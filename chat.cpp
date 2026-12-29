@@ -402,17 +402,37 @@ void Chat::listFailed(const Response &r,QString sid,QString requested) {
 }
 void Chat::reload() {
     if(session->authPaused())return;
-    const int serial=++listSerial,key=epoch;
-    session->call("/users/@me/guilds?limit=200",[this,serial,key](Response r){
+    serverPage(++listSerial,epoch,{},{});
+}
+void Chat::serverPage(int serial,int key,QString after,Rows collected) {
+    QString path="/users/@me/guilds?limit=200";
+    if(!after.isEmpty())path+="&after="+after;
+    session->call(path,[this,serial,key,after,collected=std::move(collected)](Response r) mutable {
         if(serial!=listSerial || key!=epoch) return;
         if(!r.ok() || !r.data.isArray()) {listFailed(r);return;}
+        const auto page=r.data.toArray();
+        if(page.size()>200 || collected.size()+page.size()>4096){
+            status("Server list exceeds the supported size. Reload the server list to retry.");return;
+        }
+        QString cursor=after;
+        for(const auto &item:page){
+            auto guild=item.toObject();
+            if(!validId(id(guild)))continue;
+            if(cursor.isEmpty() || earlier(cursor,id(guild)))cursor=id(guild);
+            collected.append(guild);
+        }
+        if(page.size()==200){
+            if(cursor==after){status("Server list did not advance. Reload the server list to retry.");return;}
+            serverPage(serial,key,cursor,std::move(collected));return;
+        }
+        // Commit the snapshot only once every page has arrived. addServer
+        // ignores duplicate IDs if membership changed during pagination.
         serverBackoff=0;networkOk=true;updateConnection();
         for(auto b:buttons) {icons->removeWidget(b);b->hide();b->deleteLater();}
         buttons.clear();servers.clear();serverOrder.clear();
         QString first;
-        for(auto v:r.data.toArray()) {
-            auto g=v.toObject();
-            if(!validId(id(g)) || g["name"].toString().isEmpty() || buttons.size()>200) continue;
+        for(const auto &g:std::as_const(collected)) {
+            if(g["name"].toString().isEmpty()) continue;
             if(first.isEmpty()) first=id(g);
             addServer(g);
         }
@@ -436,7 +456,7 @@ void Chat::leaveChannel() {
     cachePage();
     resuming=false;
     ++epoch;
-    poll.stop();revisions.stop();revisions.setProperty("denied",false);
+    poll.stop();revisions.stop();
     media->stop();
     resetView();
     activity.poll={};

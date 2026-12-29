@@ -69,11 +69,10 @@ Check Activity::next(const Id& active) {
     while (queued()) {
         auto [channel, summary] = pending.items().front();
         pending.erase(channel);
-        if (channel != active && less_id(last(channel), summary.last))
+        if (positive(summary.server) && channel != active && less_id(last(channel), summary.last))
             return {summary.server, channel, last(channel), summary.last};
     }
-    const auto current = turn++;
-    if (current % 2 && !guilds.empty()) return {guilds[(current / 2) % guilds.size()], "", "", ""};
-    return {"dm", "", "", ""};
+    if (guilds.empty()) return {};
+    return {guilds[turn++ % guilds.size()], "", "", ""};
 }
 } // namespace xc

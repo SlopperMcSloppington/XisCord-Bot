@@ -21,6 +21,7 @@ struct ReadingPlace {QString message; int offset;};
 struct SendAttempt {QByteArray fingerprint;QString nonce;qint64 createdAt=0;};
 struct CachedPage {Rows rows; QString latest; bool older; qint64 stamp; int cost;};
 struct Destination {QString server,channel,name;};
+bool sameAttachments(const QJsonValue &a,const QJsonValue &b);
 
 // Only ordinary text rows are pooled. The inactive widgets have no bound
 // message or author and never hold attachments, links, reactions or menus.
@@ -159,6 +160,9 @@ public:
     bool resuming=false;
     bool following=true,detached=false,older=false,loading=false,restoring=false;
     bool sending=false,revising=false,live=false,networkOk=true;
+    quint64 historyVersion=0;
+    void readHistory(QString path,Done done,bool retried=false);
+    void denyHistory(QString error);
     Rows rows;
     QHash<QString,QWidget*> rendered;
     QVector<MessageRow*> spareWidgets;
@@ -188,6 +192,7 @@ public:
     void enable(bool on);
     void addServer(Obj guild);
     void reload();
+    void serverPage(int serial,int key,QString after,Rows collected);
     void leaveChannel();
     void chooseServer(QString sid,QString requested={});
     void fillChannels(Array data,QString requested);
@@ -226,6 +231,7 @@ public:
     void revise();
     void resumeVisibleChecks();
     void applyRevisions(QHash<QString,Obj> updates,QSet<QString> deleted);
+    void messageRevision(const QString &cid,const Obj &update,const QSet<QString> &removed);
     bool eventFilter(QObject *obj,QEvent *e) override;
     QLabel *avatar(Obj person,int size);
     QWidget *message(const Obj &m,bool compact=false,bool unread=false);

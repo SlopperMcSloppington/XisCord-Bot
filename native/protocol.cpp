@@ -41,8 +41,9 @@ bool reaction(View path) {
 bool allowed_request(View path, View method) {
     if (path.size() > 1700) return false;
     const bool get = method == "GET";
-    if (path == "/users/@me" || path == "/users/@me/guilds?limit=200" ||
-        path == "/gateway/bot") return get;
+    if (path == "/users/@me" || path == "/gateway/bot") return get;
+    if (take(path, "/users/@me/guilds?limit=200"))
+        return get && (path.empty() || (take(path,"&after=") && positive(path)));
     if (take(path, "/guilds/")) return get && id_part(path) && path == "/channels";
     if (!take(path, "/channels/") || !id_part(path)) return false;
     if (!take(path, "/messages")) return false;

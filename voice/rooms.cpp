@@ -119,9 +119,9 @@ void VoiceController::rememberState(const QString &guild,const Obj &e){
     }
     if(guild==roomsGuild)scheduleRooms();
 }
-void VoiceController::snapshot(const Obj &guild){
+void VoiceController::snapshot(const Obj &guild,bool replay){
     const auto gid=id(guild);
-    if(!enabled||!online||!validId(gid)||!guild["voice_states"].isArray())return;
+    if(!enabled||(!online&&!replay)||!validId(gid)||!guild["voice_states"].isArray())return;
     occupantCount-=occupants.take(gid).size();
     for(const auto &v:guild["voice_states"].toArray())rememberState(gid,v.toObject());
     if(gid==roomsGuild)scheduleRooms();
@@ -232,7 +232,7 @@ void VoiceController::chooseRoom(QListWidgetItem *row){
         }
         if(!requested || phase==Phase::Reconnecting || !row->data(Person).toString().isEmpty())return;
         // Do not issue two simultaneous allocations or arm a previously muted mic.
-        nextRoom=room;quietSwitch=muted||blocked||deaf;end();
+        nextRoom=room;quietSwitch=muted||blocked||deaf||push;deafSwitch=deaf;end();
         if(awaitingLeave.isEmpty())nextRoom={};
         return;
     }
@@ -240,5 +240,5 @@ void VoiceController::chooseRoom(QListWidgetItem *row){
 void VoiceController::finishSwitch(){
     const auto next=std::exchange(nextRoom,Target{});
     if(next.guild!=chat->server || roomsGuild!=next.guild || next.channel.isEmpty())return;
-    for(const auto &r:std::as_const(rooms))if(r.channel==next.channel){begin(r,quietSwitch);return;}
+    for(const auto &r:std::as_const(rooms))if(r.channel==next.channel){begin(r,quietSwitch,deafSwitch);return;}
 }

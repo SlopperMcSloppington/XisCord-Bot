@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "voice/controller.hpp"
 #include "chat.hpp"
+#include "profile.hpp"
 #include "diagnostics.hpp"
 
 VoiceController::VoiceController(Chat *view,QBoxLayout *side,QBoxLayout *main,QMenu *options)
@@ -14,7 +15,7 @@ VoiceController::VoiceController(Chat *view,QBoxLayout *side,QBoxLayout *main,QM
     const auto key="voiceOptions/"+user+"/";
     input=view->preferences.value(key+"input").toString();
     output=view->preferences.value(key+"output").toString();
-    push=view->preferences.value(key+"push",false).toBool();
+    push=!view->session->demo && botOptions().value(key+"push",false).toBool();
     joinMuted=view->preferences.value(key+"joinMuted",false).toBool();
 
     voiceHeader=panel("voiceHeader");
@@ -73,7 +74,8 @@ VoiceController::VoiceController(Chat *view,QBoxLayout *side,QBoxLayout *main,QM
     side->addWidget(strip);
     refreshRooms();
     connect(hangup,&QPushButton::clicked,this,[this]{end();});
-    connect(again,&QPushButton::clicked,this,[this]{if(phase==Phase::Failed)begin(target);});
+    again->setToolTip("Retry with microphone muted");
+    connect(again,&QPushButton::clicked,this,[this]{if(phase==Phase::Failed)begin(target,true,deaf);});
     holdPulse.setInterval(200);
     connect(&holdPulse,&QTimer::timeout,this,[this]{
         if(!chat->window()->isActiveWindow()||!chat->isVisible())hold(false);

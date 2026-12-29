@@ -142,7 +142,7 @@ void Chat::attemptSend(bool retryOnly) {
     change("POST",{},body,files,attempt);
 }
 void Chat::change(QByteArray method,QString mid,Obj body,Uploads attachment,SendAttempt attempt) {
-    if(sending || channel.isEmpty()) return;
+    if(sending || channel.isEmpty() || activity.poll.denied) return;
     if(jobs.size()>=3) {status("Wait for one of your three pending requests to finish.");return;}
     if(session->containsSecret(body.value("content").toString())) {status("This message contains your session token. It was not sent.");return;}
     ++epoch;
@@ -183,7 +183,9 @@ void Chat::change(QByteArray method,QString mid,Obj body,Uploads attachment,Send
             }
             return;
         }
-        sending=false;showTransfer();enable(true);updateContext();
+        sending=false;showTransfer();
+        if(activity.poll.denied){returnPending=false;return;}
+        enable(true);updateContext();
         if(returnPending) {
             returnPending=false;
             if(!r.ok()) failures[cid]=r.error;

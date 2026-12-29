@@ -15,6 +15,8 @@ Use the [setup guide](packaging/START-HERE.txt) for permissions, audio devices, 
 
 ## Tests
 
+Run `make check-native` with a C++17 compiler to check request validation and background polling without Qt or Rust. For the full suite, install the build dependencies above and run
+
 ```sh
 make -j3 RELEASE=1 test
 make RELEASE=1 check-audio

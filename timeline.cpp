@@ -1,5 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "chat.hpp"
+void Chat::denyHistory(QString error) {
+    // Retire concurrent page, scroll and revision callbacks before clearing
+    // rows. A later successful full refresh may re-enable the channel.
+    ++epoch;
+    poll.stop();revisions.stop();
+    loading=resuming=revising=restoring=older=detached=false;
+    activity.poll={};activity.poll.failed(true,true);
+    discardPage(channel);places.erase(channel.toStdString());
+    latest.clear();reply={};following=true;
+    media->stop();resetView();render({});enable(false);updateContext();
+    jump->hide();mentionList->hide();
+    for(auto dialog:findChildren<QDialog*>())
+        if(dialog->property("historyChannel").toString()==channel)dialog->reject();
+    status(error+" Auto-refresh paused. F5 to retry.");
+}
+void Chat::readHistory(QString path,Done done,bool retried) {
+    const int key=epoch;
+    const auto version=historyVersion;
+    session->call(path,[=](Response r){
+        if(key!=epoch)return;
+        if(r.denied()){denyHistory(r.error);return;}
+        if(r.ok() && version!=historyVersion){
+            // A newer Gateway edit or deletion won the race. Never render
+            // the older HTTP snapshot. Bound retries on a busy channel.
+            if(retried){done({{},"Messages changed during loading.","retry"});return;}
+            QTimer::singleShot(150,this,[=]{if(epoch==key)readHistory(path,done,true);});
+            return;
+        }
+        done(std::move(r));
+    });
+}
 void Chat::refresh() {
     if(sending || session->authPaused()) return;
     if(channel.isEmpty()) {
@@ -27,8 +58,7 @@ void Chat::schedule() {
 }
 void Chat::resumeVisibleChecks() {
     if(!session->demo && !session->authPaused() && !sending && !resuming && !channel.isEmpty() && thread->viewport()->isVisible() &&
-       !window()->isMinimized() && activity.poll.can_revise() && !revisions.isActive() &&
-       !revisions.property("denied").toBool()) revisions.start();
+       !window()->isMinimized() && activity.poll.can_revise() && !revisions.isActive()) revisions.start();
 }
 void Chat::nudge() {
     if(session->demo || session->authPaused() || sending || channel.isEmpty()) return;
@@ -44,20 +74,17 @@ void Chat::updateMessages() {
     if(action!=xc::Poll::Wait) requestPage(action==xc::Poll::History);
 }
 void Chat::requestPage(bool full) {
-    int key=epoch;
     QString after=full?QString():latest;
     QString path=str(xc::page_route(channel.toStdString(),after.toStdString(),false,xc::page_size));
-    session->call(path,[=](Response r){
-        if(key!=epoch) return;
+    readHistory(path,[=](Response r){
         auto &state=activity.poll;
         if(!r.ok() || !r.data.isArray()) {
-            state.failed(r.denied(),full);
+            state.failed(false,full);
             poll.stop();revisions.stop();
             auto error=r.ok()?QString("Invalid message list."):r.error;
-            if(!session->delay()) networkOk=r.denied();
+            if(!session->delay()) networkOk=false;
             updateConnection();
-            if(r.denied()) {discardPage(channel);render({});enable(false);status(error+" Auto-refresh paused. F5 to retry.");}
-            else status(error+" Retrying automatically.");
+            status(error+" Retrying automatically.");
             schedule();return;
         }
         bool again=state.complete();
@@ -67,7 +94,6 @@ void Chat::requestPage(bool full) {
         if(batch.size()>xc::page_size) batch=batch.mid(batch.size()-xc::page_size);
         reconcileSend(batch);
         if(full) {
-            revisions.setProperty("denied",false);
             older=data.size()>=xc::page_size;
             following=true;detached=false;
             latest=batch.isEmpty()?QString():id(batch.last());
@@ -152,12 +178,10 @@ void Chat::loadOlder() {
     if(loading || restoring || !older || rows.isEmpty() || sending || !editor->isEnabled() || session->delay()) return;
     loading=true;
     auto first=id(rows.first());
-    int key=epoch;
     // Retain at least half of a 50-row window when paging in economy mode.
     int requested=qMin(xc::page_size,rowLimit()/2);
     auto path=str(xc::page_route(channel.toStdString(),first.toStdString(),true,requested));
-    session->call(path,[=](Response r){
-        if(key!=epoch) return;
+    readHistory(path,[=](Response r){
         loading=false;
         if(!r.ok() || !r.data.isArray()) {status(r.ok()?"Unable to load older messages.":r.error);return;}
         if(rows.isEmpty() || id(rows.first())!=first || bar()->value()>thread->height()) return;
@@ -181,11 +205,10 @@ void Chat::loadOlder() {
 void Chat::loadNewer() {
     if(loading || restoring || !detached || rows.isEmpty() || sending || !editor->isEnabled() || session->delay()) return;
     const auto cursor=id(rows.constLast());
-    const int key=epoch,requested=qMin(xc::page_size,rowLimit()/2);
+    const int requested=qMin(xc::page_size,rowLimit()/2);
     loading=true;
     auto path=str(xc::page_route(channel.toStdString(),cursor.toStdString(),false,requested));
-    session->call(path,[=](Response r){
-        if(key!=epoch) return;
+    readHistory(path,[=](Response r){
         loading=false;
         if(!r.ok() || !r.data.isArray()) {status(r.ok()?"Unable to load newer messages.":r.error);return;}
         if(!detached || rows.isEmpty() || cursor!=id(rows.constLast()) || bar()->maximum()-bar()->value()>thread->height()) return;
@@ -237,12 +260,12 @@ void Chat::revise() {
     const auto ids=visibleIds();
     if(ids.isEmpty()) return;
     revising=true;
-    const int key=epoch;
+    const auto version=historyVersion;
     auto valid=[=](const Obj &m){return validId(id(m)) && m["channel_id"].toString()==channel &&
         m["content"].isString() && !earlier(ids.last(),id(m));};
     auto finish=[=](QHash<QString,Obj> changes,QSet<QString> missing) {
-        if(epoch!=key) return;
         revising=false;
+        if(version!=historyVersion)return;
         QHash<QString,Obj> updates;
         QSet<QString> deleted;
         for(auto mid:visibleIds()) if(ids.contains(mid)) {
@@ -251,11 +274,8 @@ void Chat::revise() {
         }
         if(!updates.isEmpty() || !deleted.isEmpty()) applyRevisions(updates,deleted);
     };
-    auto denied=[this]{revising=false;revisions.stop();revisions.setProperty("denied",true);};
     auto confirm=[=](QString mid,QHash<QString,Obj> changes,QSet<QString> missing) {
-        session->call(route(channel)+"/"+mid,[=](Response r) mutable {
-            if(epoch!=key) return;
-            if(r.denied()) {denied();return;}
+        readHistory(route(channel)+"/"+mid,[=](Response r) mutable {
             auto m=r.data.toObject();
             if(r.kind=="missing") missing.insert(mid);
             else if(r.ok() && id(m)==mid && valid(m)) changes[mid]=m;
@@ -265,9 +285,8 @@ void Chat::revise() {
     auto cursor=nextDecimal(ids.last());
     if(ids.size()==1 || cursor.size()>20) {confirm(ids.last(),{},{});return;}
     auto path=str(xc::page_route(channel.toStdString(),cursor.toStdString(),true,ids.size()));
-    session->call(path,[=](Response r){
-        if(epoch!=key) return;
-        if(r.denied()) {denied();return;}
+    readHistory(path,[=](Response r){
+        if(version!=historyVersion){revising=false;return;}
         auto page=r.data.toArray();
         if(!r.ok() || !r.data.isArray() || page.size()>ids.size()) {revising=false;return;}
         QString low;
@@ -287,6 +306,39 @@ void Chat::revise() {
         else finish(changes,missing);
     });
 }
+void Chat::messageRevision(const QString &cid,const Obj &update,const QSet<QString> &removed) {
+    // A reference can outlive its original in the viewport or a cached page.
+    const auto mid=id(update);
+    auto affected=[&](const QString &key){return !key.isEmpty() && (key==mid || removed.contains(key));};
+    auto quotesAffected=[&](const Rows &page){
+        return std::any_of(page.cbegin(),page.cend(),[&](const Obj &row){
+            return affected(id(row.value("referenced_message").toObject()));
+        });
+    };
+    discardPage(cid);
+    for(const auto &other:pages.keys())
+        if(quotesAffected(pages.value(other).rows))discardPage(other);
+    auto draft=drafts.find(cid);
+    if(draft!=drafts.end() && removed.contains(id(draft->reply)))draft->reply={};
+    if(channel!=cid && !quotesAffected(rows))return;
+    ++historyVersion;
+    for(auto dialog:findChildren<QDialog*>()){
+        if(dialog->property("historyChannel").toString()!=cid)continue;
+        const auto editing=dialog->property("historyMessage").toString();
+        if(removed.contains(editing))dialog->reject();
+        if(auto pins=dialog->findChild<QListWidget*>("pins")){
+            for(int i=pins->count()-1;i>=0;--i){
+                auto item=pins->item(i);
+                const auto key=item->data(Qt::UserRole).toString();
+                if(removed.contains(key))delete pins->takeItem(i);
+                else if(key==mid && update.contains("content"))item->setText("Message edited · Open to view");
+            }
+        }
+    }
+    QHash<QString,Obj> updates;
+    if(!mid.isEmpty())updates.insert(mid,update);
+    applyRevisions(updates,removed);
+}
 static QJsonValue stableMedia(QJsonValue value) {
     if(value.isArray()) {
         Array a;
@@ -303,17 +355,21 @@ static QJsonValue stableMedia(QJsonValue value) {
     }
     return o;
 }
+bool sameAttachments(const QJsonValue &a,const QJsonValue &b) {
+    return a==b || stableMedia(a)==stableMedia(b);
+}
 static bool reviseFields(Obj &old,const Obj &update) {
-    for(auto k:{"content","edited_timestamp","attachments","embeds","flags","pinned"}) {
+    // Rebind media actions when signed URLs change. Only the reveal state
+    // uses stable identity. Gateway edits may contain just one field.
+    bool changed=false;
+    for(auto k:{"content","edited_timestamp","attachments","embeds","flags","pinned","mentions"}) {
         const auto value=update.value(k);
         if(value.isUndefined() || old.value(k)==value) continue;
-        if((QString(k)=="attachments" || QString(k)=="embeds") && stableMedia(old.value(k))==stableMedia(value)) continue;
         if(QString(k)=="flags" && ((old.value(k).toInt()^value.toInt())&4)==0) continue;
-        for(auto field:{"content","edited_timestamp","attachments","embeds","flags","pinned","mentions"})
-            if(update.contains(field)) old[field]=update.value(field);
-        return true;
+        old[k]=value;
+        changed=true;
     }
-    return false;
+    return changed;
 }
 void Chat::applyRevisions(QHash<QString,Obj> updates,QSet<QString> deleted) {
     if(updates.isEmpty() && deleted.isEmpty()) return;

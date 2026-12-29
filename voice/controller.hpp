@@ -15,12 +15,12 @@ class VoiceController final:public QObject{
 public:
     VoiceController(Chat *view,QBoxLayout *side,QBoxLayout *main,QMenu *settings);
     void fitSidebar();
-    void snapshot(const Obj &guild);
+    void snapshot(const Obj &guild,bool replay=false);
     ~VoiceController() override;
     void startShared();
     void catalogue(QString guild,const Array &data);
     void selected();
-    void dispatch(QString kind,const Obj &event);
+    void dispatch(QString kind,const Obj &event,bool replay=false);
     // Returns true only for recoverable losses that may schedule a retry.
     bool gatewayLost(int code=0,bool rejected=false);
     bool isEnabled() const {return enabled;}
@@ -52,7 +52,7 @@ private:
     QLabel *roomHint=nullptr,*roomLabel=nullptr,*signalIcon=nullptr;
     QTimer redrawRooms;
     Target nextRoom;
-    bool quietSwitch=false;
+    bool quietSwitch=false,deafSwitch=false;
     void initRows();
     void refreshRooms();
     void scheduleRooms();
@@ -110,7 +110,7 @@ private:
     bool handleActivity(const QByteArray &line);
     void command(const Obj &data);
     void setEnabled(bool enable);
-    void begin(Target t,bool keepMuted=false);
+    void begin(Target t,bool keepMuted=false,bool keepDeaf=false);
     void join(bool manual,bool keepMuted=false);
     void launch();
     void receiveWorker(QByteArray line);

@@ -153,7 +153,7 @@ void Chat::materialize(Rows next,bool preserve,QString target,std::optional<int>
                 const auto mid=id(row);
                 const auto old=before.value(mid);
                 if(text.contains(mid) && old.value("content")==row.value("content")) reveals.insert(mid,text.value(mid));
-                if(files.contains(mid) && old.value("attachments")==row.value("attachments")) shownFiles.insert(mid,files.value(mid));
+                if(files.contains(mid) && sameAttachments(old.value("attachments"),row.value("attachments"))) shownFiles.insert(mid,files.value(mid));
             }
         }
         rows=std::move(next);
@@ -199,7 +199,7 @@ void Chat::materialize(Rows next,bool preserve,QString target,std::optional<int>
         if(!same && previous.contains(mid) && previous[mid]!=m) {
             heights.remove(mid);
             if(previous[mid].value("content")!=m.value("content")) reveals.remove(mid);
-            if(previous[mid].value("attachments")!=m.value("attachments")) shownFiles.remove(mid);
+            if(shownFiles.contains(mid) && !sameAttachments(previous[mid].value("attachments"),m.value("attachments"))) shownFiles.remove(mid);
         }
         auto it=heights.constFind(mid);
         int measured=it==heights.cend()?0:it.value();
@@ -333,13 +333,11 @@ void Chat::goToLoaded(QString mid,bool flash) {
     });
 }
 void Chat::jumpTo(QString mid) {
-    if(sending || loading || !validId(mid) || channel.isEmpty()) return;
+    if(sending || loading || activity.poll.denied || !validId(mid) || channel.isEmpty()) return;
     if(positionOf(mid)>=0) {goToLoaded(mid);return;}
-    int key=epoch;
     loading=true;
     status("Locating original message…");
-    session->call(route(channel)+"?limit=50&around="+mid,[=](Response r){
-        if(key!=epoch) return;
+    readHistory(route(channel)+"?limit=50&around="+mid,[=](Response r){
         loading=false;
         auto batch=ordered(r.data.toArray(),channel);
         if(!r.ok() || !std::any_of(batch.begin(),batch.end(),[&](const Obj &m){return id(m)==mid;})) {

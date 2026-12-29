@@ -43,6 +43,8 @@ public:
     QStringList paths,avatarPaths;
     int force=0,lag=1,postFailure=0;
     bool noServers=false;
+    int guildCount=0;
+    bool repeatPage=false;
     FixtureNetwork(){demo.me["bot"]=true;}
     Obj gateway{{"url","wss://gateway.discord.gg"},{"session_start_limit",Obj{{"remaining",10}}}};
     bool loseReply=false;
@@ -75,6 +77,13 @@ public:
         auto body=QJsonDocument::fromJson(raw).object();
         CHECK(!path.contains("/call/") && path!="/users/@me/channels");
         if(path=="/gateway/bot")return new FixtureReply(this,op,req,200,QJsonDocument(gateway).toJson());
+        if(guildCount && path.startsWith("/users/@me/guilds")){
+            int after=repeatPage?0:QUrlQuery(url).queryItemValue("after").toInt();
+            Array page;
+            for(int n=qMax(10,after+1);n<10+guildCount && page.size()<200;++n)
+                page.append(Obj{{"id",QString::number(n)},{"name","Example server"}});
+            return new FixtureReply(this,op,req,200,QJsonDocument(page).toJson());
+        }
         if(noServers && path.startsWith("/users/@me/guilds"))return new FixtureReply(this,op,req,200,"[]");
         const auto nonce=body["nonce"].toString();
         if(method=="POST" && !nonce.isEmpty()) {

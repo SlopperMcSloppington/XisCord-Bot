@@ -2,6 +2,7 @@
 // Exercise the bot client code with local HTTP replies and a socket pair.
 // This test binary is never shipped in the application directory.
 #include "window.hpp"
+#include "profile.hpp"
 #include "version.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -246,6 +247,59 @@ struct VoiceCheck {
             CHECK(http->paths.size()==count);
         }
     }
+    static void history(Chat *chat,FixtureNetwork *http){
+        const auto cid=chat->channel;
+        Obj original{{"id","101"},{"channel_id",cid},{"content","first"},{"author",chat->me}};
+        Obj quote{{"id","102"},{"channel_id",cid},{"content","reply"},{"author",chat->me},
+                  {"referenced_message",original}};
+        chat->render({quote});
+        chat->setReply(original);
+        chat->gatewayEvent("MESSAGE_UPDATE",{{"id","101"},{"channel_id",cid},{"content","edited"}});
+        CHECK(chat->rows.first().value("referenced_message").toObject().value("content")=="edited");
+        CHECK(chat->rows.first().value("content")=="reply");
+        chat->gatewayEvent("MESSAGE_DELETE",{{"id","101"},{"channel_id",cid}});
+        CHECK(!chat->rows.first().contains("referenced_message") && chat->reply.isEmpty());
+        chat->render({original,quote});
+        chat->gatewayEvent("MESSAGE_DELETE_BULK",{{"channel_id",cid},{"ids",Array{"101","102"}}});
+        CHECK(chat->rows.isEmpty() && chat->rendered.isEmpty());
+        chat->pages.insert("88",CachedPage{{original},"101",false,0,0});chat->pageOrder<<"88";
+        chat->gatewayEvent("MESSAGE_UPDATE",{{"id","101"},{"channel_id","88"},{"content","changed"}});
+        CHECK(!chat->pages.contains("88") && !chat->pageOrder.contains("88"));
+
+        const QString base="https://cdn.discordapp.com/attachments/10/42/one.png";
+        auto file=[&](QString query){return Obj{{"id","42"},{"filename","one.png"},
+            {"content_type","image/png"},{"url",base+query}};};
+        original["attachments"]=Array{file("?ex=1")};
+        chat->render({original});
+        CHECK(sameAttachments(original.value("attachments"),Array{file("?ex=2")}));
+        chat->applyRevisions({{"101",Obj{{"attachments",Array{file("?ex=2")}}}}},{});
+        CHECK(chat->rows.first().value("attachments").toArray().first().toObject().value("url")==base+"?ex=2");
+        bool fresh=false;
+        for(auto tile:chat->media->tiles)if(tile && tile->originalSource==base+"?ex=2")fresh=true;
+        CHECK(fresh);
+        original.remove("attachments");
+
+        // A revision denial invalidates a concurrent read, the editor, and
+        // the cached page. Recovery requires a fresh successful history read.
+        for(int count:{1,2}){
+            chat->render(count==1?Rows{original}:Rows{original,quote});
+            chat->revisions.start();
+            FixtureGateway::until([&]{return chat->visibleIds().size()==count;});
+            chat->cachePage();
+            http->force=403;
+            chat->revise();
+            http->force=0;
+            FixtureGateway::until([&]{return chat->activity.poll.denied;});
+            CHECK(chat->rows.isEmpty() && !chat->editor->isEnabled() && !chat->pages.contains(cid));
+            CHECK(!chat->revisions.isActive() && !chat->poll.isActive());
+            chat->refresh();
+            FixtureGateway::until([&]{return chat->editor->isEnabled() && !chat->rows.isEmpty();});
+            CHECK(!chat->activity.poll.denied);
+        }
+        bool late=false;
+        chat->readHistory(route(cid)+"?limit=50",[&](Response){late=true;});
+        chat->denyHistory("Access changed.");wait();CHECK(!late && chat->rows.isEmpty());
+    }
     enum Scenario { Call, Rejected, Changed, Invalid, Personal, ChatDenied, Resume, IntentDenied, NoServers };
     static void run(Scenario scenario){
         FixtureGateway ws;
@@ -293,6 +347,18 @@ struct VoiceCheck {
         CHECK(!chat->servers.contains("dm") && !http->paths.contains("/users/@me/channels"));
         if(scenario==NoServers){
             CHECK(chat->servers.isEmpty() && chat->channel.isEmpty() && chat->notice->text().contains("Install this bot"));
+            http->noServers=false;
+            for(int count:{200,201,401}){
+                http->guildCount=count;
+                chat->reload();
+                FixtureGateway::until([&]{return chat->servers.size()==count && chat->channel=="80001";});
+                CHECK(chat->buttons.size()==count && chat->buttons.contains(QString::number(9+count)));
+                CHECK(http->paths.contains("/users/@me/guilds?limit=200&after=209"));
+            }
+            CHECK(http->paths.contains("/users/@me/guilds?limit=200&after=409"));
+            http->repeatPage=true;chat->reload();
+            FixtureGateway::until([&]{return chat->notice->text().contains("did not advance");});
+            CHECK(chat->servers.size()==401);
             return;
         }
         CHECK(chat->server=="10" && chat->channel=="80001" && v->rooms.size()==3);
@@ -318,8 +384,19 @@ struct VoiceCheck {
             CHECK(ws.opens==2 && ws.opened);
             ws.send({{"op",10},{"d",Obj{{"heartbeat_interval",41000}}}});
             FixtureGateway::until([&]{return ws.resumes==1;});
-            ws.send({{"op",0},{"t","RESUMED"},{"s",38},{"d",Obj{}}});
+            ws.send({{"op",0},{"t","GUILD_CREATE"},{"s",38},{"d",Obj{{"id","10"},{"voice_states",
+                Array{Obj{{"channel_id","99"},{"user_id","32"}}}}}}});
+            ws.send({{"op",0},{"t","VOICE_STATE_UPDATE"},{"s",39},{"d",Obj{
+                {"guild_id","10"},{"channel_id","99"},{"user_id","31"}}}});
+            ws.send({{"op",0},{"t","CHANNEL_DELETE"},{"s",40},{"d",Obj{{"guild_id","10"},{"id","98"}}}});
+            ws.send({{"op",0},{"t","CHANNEL_UPDATE"},{"s",41},{"d",Obj{{"guild_id","10"},{"id","99"},{"name","Renamed"}}}});
+            ws.send({{"op",0},{"t","VOICE_SERVER_UPDATE"},{"s",42},{"d",Obj{
+                {"guild_id","10"},{"endpoint","old.discord.media"},{"token","old-ticket"}}}});
+            ws.send({{"op",0},{"t","RESUMED"},{"s",43},{"d",Obj{}}});
             FixtureGateway::until([&]{return v->online && chat->live;});
+            CHECK(v->rooms.size()==2 && v->occupants.value("10").size()==2);
+            CHECK(v->ticket.isEmpty() && !v->worker && !v->requested);
+            CHECK(std::any_of(v->rooms.cbegin(),v->rooms.cend(),[](const auto &r){return r.channel=="99" && r.name=="Renamed";}));
             CHECK(ws.identifies==1 && ws.states.isEmpty() && !chat->background.isActive());
             ws.send({{"op",9},{"d",false}});
             FixtureGateway::until([&]{return v->refused;});
@@ -490,6 +567,9 @@ struct VoiceCheck {
         CHECK(joinMuted && joinMuted->isChecked());
         joinMuted->click();v->pushBox->click();
         CHECK(!joinMuted->isEnabled() && v->push && !v->joinMuted);
+        CHECK(botOptions().value("voiceOptions/1/push").toBool());
+        CHECK(!botOptions().contains("voiceOptions/1/joinMuted"));
+        CHECK(!botOptions().contains("voiceOptions/2/push"));
         v->optionsPanel->close();wait();
         join();
         FixtureGateway::until([&]{return ws.states.size()==13;});
@@ -529,11 +609,35 @@ struct VoiceCheck {
         FixtureGateway::until([&]{return ws.states.size()==22;});
         CHECK(ws.states.last()["channel_id"]=="98" && ws.states.last()["self_mute"].toBool());
         v->hangup->click();FixtureGateway::until([&]{return ws.states.size()==23;});confirm(20);
-        dispatch(21,"CHANNEL_UPDATE",{{"id","98"},{"guild_id","10"},{"name","Updated"},{"type",2}});
+        int seq=21;
+        // Minimising while Discord still owes a leave acknowledgement must
+        // mute the queued move, even after the window becomes visible again.
+        for(bool before:{true,false}){
+            join();v->receiveWorker("ready");CHECK(v->audioMode()=="talk\n");
+            clickRoom("98");CHECK(!v->awaitingLeave.isEmpty());
+            if(before)v->minimise();
+            confirm(seq++);
+            if(!before)v->minimise();
+            v->receiveWorker("ready");
+            CHECK(v->target.channel=="98" && v->audioMode()=="muted\n");
+            v->hangup->click();confirm(seq++);
+        }
+        for(int mode=0;mode<3;++mode){
+            join();v->receiveWorker("ready");
+            if(mode==1)v->mic->click();
+            if(mode==2)v->deafen->click();
+            v->end("Test failure");confirm(seq++);
+            CHECK(v->again->isVisible());v->again->click();v->receiveWorker("ready");
+            CHECK(v->muted && v->deaf==(mode==2));
+            CHECK(v->audioMode()==(mode==2?"deaf\n":"muted\n"));
+            v->hangup->click();confirm(seq++);
+        }
+        dispatch(seq++,"CHANNEL_UPDATE",{{"id","98"},{"guild_id","10"},{"name","Updated"},{"type",2}});
         wait(60);CHECK(v->roomList->item(0)->text()=="Updated");
-        dispatch(22,"CHANNEL_DELETE",{{"id","98"},{"guild_id","10"}});
+        dispatch(seq++,"CHANNEL_DELETE",{{"id","98"},{"guild_id","10"}});
         wait(60);CHECK(v->roomList->count()==2);
         CHECK(chat->live && ws.opens==1 && ws.identifies==1);
+        history(chat,http);
         v->shutDown();
     }
 };
@@ -546,7 +650,14 @@ static QByteArray readTrace(FILE *f){
 int main(int argc,char **argv){
     QTemporaryDir home;
     CHECK(home.isValid());
-    for(auto key:{"XDG_DATA_HOME","XDG_CONFIG_HOME","XDG_CACHE_HOME"})qputenv(key,home.path().toUtf8());
+    for(auto key:{"XDG_DATA_HOME","XDG_CONFIG_HOME","XDG_CACHE_HOME","XDG_STATE_HOME"})qputenv(key,home.path().toUtf8());
+    const auto originalScale=qgetenv("QT_SCALE_FACTOR");
+    qunsetenv("QT_SCALE_FACTOR");
+    botOptions().setValue("uiScale",125);applyInterfaceScale();
+    CHECK(qgetenv("QT_SCALE_FACTOR")=="1.25");
+    botOptions().setValue("uiScale",9999);CHECK(interfaceScale()==100);
+    botOptions().remove("uiScale");
+    if(originalScale.isNull())qunsetenv("QT_SCALE_FACTOR");else qputenv("QT_SCALE_FACTOR",originalScale);
     qputenv("PULSE_SERVER","unix:"+home.path().toUtf8()+"/no-audio");
     QApplication app(argc,argv);
     app.setQuitOnLastWindowClosed(false);configure(app);

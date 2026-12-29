@@ -95,7 +95,14 @@ Only bots can connect. The client supports server text and voice channels.
    Manual joins start unmuted. The microphone opens when encrypted
    audio is ready with another participant. You can press Mute while
    joining or waiting. To start muted instead, turn on Join muted for
-   this session in Voice settings. Push-to-talk also starts muted.
+   this session in Voice settings. Push-to-talk also starts muted and
+   stays enabled for that bot after a restart. Retry starts muted and
+   keeps deafen on if it was active. Minimising during a room change
+   keeps the next room muted until you unmute.
+
+   XisCord stores push-to-talk and the interface scale in options.ini
+   alongside its private logs. Scale changes apply on restart. An existing
+   QT_SCALE_FACTOR setting takes priority. Join muted remains session-only.
 
    To test a rejoin, leave the bot in the channel, disconnect the other
    participant, then return. The bot should wait in the same room. When

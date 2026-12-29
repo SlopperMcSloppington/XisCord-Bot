@@ -142,7 +142,7 @@ bool VoiceController::gatewayLost(int code,bool rejected){
     draw();
     return enabled&&!refused;
 }
-void VoiceController::dispatch(QString kind,const Obj &e){
+void VoiceController::dispatch(QString kind,const Obj &e,bool replay){
     if(!enabled || chat->session->authPaused())return;
     if(kind=="READY"){
         if(!online&&phase==Phase::Reconnecting)deadline.start(900);
@@ -151,7 +151,7 @@ void VoiceController::dispatch(QString kind,const Obj &e){
            chat->notice->text().startsWith("Discord rejected the voice connection"))chat->status();
         draw();return;
     }
-    if(!online || !validId(e.value("guild_id").toString()))return;
+    if((!online && !replay) || !validId(e.value("guild_id").toString()))return;
     const auto cid=e["channel_id"].toString(),gid=e["guild_id"].toString();
     if(kind=="CHANNEL_CREATE" || kind=="CHANNEL_UPDATE" || kind=="CHANNEL_DELETE"){
         const QString code=id(e);
@@ -179,6 +179,9 @@ void VoiceController::dispatch(QString kind,const Obj &e){
         draw();return;
     }
     if(kind=="VOICE_STATE_UPDATE")rememberState(gid,e);
+    // Replay only updates the room catalogue and occupants. A fresh join
+    // after RESUMED must obtain its own session ID and voice ticket.
+    if(replay)return;
     if(kind=="VOICE_STATE_UPDATE"&&e["user_id"].toString()!=user){
         const auto uid=e["user_id"].toString();
         if(!validId(uid)||target.guild!=gid||!requested||
@@ -258,7 +261,7 @@ void VoiceController::dispatch(QString kind,const Obj &e){
     }else return;
     if(requested && !worker && !sessionId.isEmpty() && !endpoint.isEmpty() && !ticket.isEmpty())launch();
 }
-void VoiceController::begin(Target t,bool keepMuted){
+void VoiceController::begin(Target t,bool keepMuted,bool keepDeaf){
     if(!enabled || !online || !chat->session->nativeVoiceAvailable() || !awaitingLeave.isEmpty() ||
        !validId(t.guild) || !validId(t.channel) || t.guild!=roomsGuild ||
        (phase!=Phase::Idle && phase!=Phase::Failed))return;
@@ -267,10 +270,10 @@ void VoiceController::begin(Target t,bool keepMuted){
             [&](const Target &r){return r.channel==t.channel;}))return;
     stopTest();volumes.clear();
     target=t;wasActive=false;
-    reconnects=0;duration.invalidate();deaf=false;detail.clear();clock.start(1000);
+    reconnects=0;duration.invalidate();deaf=keepDeaf;detail.clear();clock.start(1000);
     chat->media->checkPressure();
     if(rssKiB()>195*1024){end("Memory is low. Close heavy media before joining.");return;}
-    join(true,keepMuted);
+    join(true,keepMuted || deaf || !chat->isVisible() || chat->window()->isMinimized());
 }
 void VoiceController::join(bool manual,bool keepMuted){
     ++generation;
@@ -426,6 +429,9 @@ void VoiceController::audio(){
 }
 void VoiceController::minimise(){
     stopTest();
+    // The old call is idle during the wait for its leave acknowledgement.
+    // Keep the mute even if the window is restored before the reply arrives.
+    if(!nextRoom.channel.isEmpty())quietSwitch=true;
     if(!muted && requested){releaseMic();audio();update();draw();}
 }
 void VoiceController::stopWorker(){
@@ -447,7 +453,8 @@ void VoiceController::end(QString reason){
     }
     clearAllocation();
     if(std::exchange(joinedRoom,false))chat->desk.voiceSound(false);
-    requested=wasActive=false;muted=true;deaf=blocked=serverDeaf=false;
+    requested=wasActive=false;muted=true;blocked=serverDeaf=false;
+    if(reason.isEmpty())deaf=false; // Retry retains deafen until explicitly cleared.
     phase=reason.isEmpty()?Phase::Idle:Phase::Failed;detail=reason;
     duration.invalidate();if(phase==Phase::Idle)target={};
     watchRoutes();

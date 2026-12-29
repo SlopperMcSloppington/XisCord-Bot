@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Separate portable target. No CLI login, saved desktop state or host override.
+// Separate portable target. No CLI login or host override.
 #include "window.hpp"
 #include "profile.hpp"
 #include "version.hpp"
@@ -22,11 +22,6 @@ int fail(const char *message){
     std::fprintf(stderr,"XisCord — %s\n",message);
     return 1;
 }
-QString stateDirectory(){
-    QString state=qEnvironmentVariable("XDG_STATE_HOME");
-    if(state.isEmpty() || !QDir::isAbsolutePath(state))state=QDir::homePath()+"/.local/state";
-    return QDir::cleanPath(state+"/xiscord-bot");
-}
 bool privateDirectory(const QString &path){
     if(!QDir().mkpath(path))return false;
     struct stat info{};
@@ -34,7 +29,7 @@ bool privateDirectory(const QString &path){
            S_ISDIR(info.st_mode) && info.st_uid==getuid() && !(info.st_mode&0077);
 }
 int showLog(){
-    QDir dir(stateDirectory());
+    QDir dir(botStateDirectory());
     auto files=dir.entryList({"bot-*.log"},QDir::Files|QDir::NoSymLinks,QDir::Time);
     if(files.isEmpty())return fail("No diagnostics yet. Sign in as a bot first.");
     QFile input(dir.filePath(files.first()));
@@ -91,7 +86,7 @@ int main(int argc,char **argv){
         }
     }
     if(!geteuid())return fail("Start as a desktop user without sudo.");
-    const auto state=stateDirectory();
+    const auto state=botStateDirectory();
     if(!privateDirectory(state))return fail("Cannot open a private state folder. Check permissions on the xiscord-bot state directory (0700).");
     QLockFile guard(state+"/session.lock");
     if(!guard.tryLock(0))return fail("Another bot session is open or the state folder is locked.");
@@ -115,6 +110,7 @@ int main(int argc,char **argv){
     std::fprintf(stderr,"Local diagnostics: %s\n",qPrintable(log.fileName()));
     diagnostics::start(stdout,output.get(),true);
     diagnostics::event(diagnostics::Event::SharedGateway);
+    applyInterfaceScale();
     QApplication app(argc,argv);
     if(checkRuntime())return 1;
     configure(app);

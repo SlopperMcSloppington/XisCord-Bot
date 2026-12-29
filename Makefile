@@ -22,7 +22,7 @@ ifneq ($(strip $(SOUP_LIBS)),)
 CPPFLAGS += -DXC_SOUP $(SOUP_CFLAGS)
 LDLIBS += $(SOUP_LIBS)
 UI_TEST_LINK = -Wl,--wrap=soup_session_websocket_connect_async,--wrap=soup_session_websocket_connect_finish
-else
+else ifneq ($(MAKECMDGOALS),check-native)
 $(error XisCord Bot needs libsoup 3 development files)
 endif
 CORE = native/protocol.cpp native/activity.cpp native/media.cpp
@@ -31,7 +31,7 @@ OBJECTS = $(SOURCES:%.cpp=build/%.o)
 DOCS = README.md CREDITS.md LICENSE THIRD-PARTY.txt
 DATA = assets sounds theme.qss xiscord.svg check.svg emoji.txt demo.json
 
-.PHONY: all bot clean test check check-bot check-audio
+.PHONY: all bot clean test check check-bot check-audio check-native
 CARGO ?= cargo
 RUSTDIR = voice/rust
 RUSTBIN = $(RUSTDIR)/target/release/xiscord_audio
@@ -51,7 +51,12 @@ build/%.o: %.cpp
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(FLAGS) -MMD -MP -c $< -o $@
 build/bot_test: $(OBJECTS) build/tests/bot_test.o
 	$(CXX) $(LDFLAGS) $(UI_TEST_LINK) $^ $(LDLIBS) -o $@
-test check: check-bot
+build/native_test: tests/native_test.cpp native/protocol.cpp native/activity.cpp native/backend.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(FLAGS) -I. $(filter %.cpp,$^) -o $@
+check-native: build/native_test
+	./build/native_test
+test check: check-bot check-native
 	cd $(RUSTDIR) && $(CARGO) test --release --locked
 check-bot: bot build/bot_test
 	@cp -r $(DATA) build/bot/xiscord-bot-audio build/

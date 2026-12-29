@@ -243,6 +243,8 @@ void Chat::setReply(Obj m) {
 void Chat::edit(Obj m) {
     if(id(m["author"].toObject())!=id(me)) return;
     auto d=new QDialog(this);
+    d->setProperty("historyChannel",channel);
+    d->setProperty("historyMessage",id(m));
     d->setAttribute(Qt::WA_DeleteOnClose);
     d->setWindowTitle("Edit message");d->setMinimumWidth(360);
     auto layout=box(d,false,{16,16,16,16},12);

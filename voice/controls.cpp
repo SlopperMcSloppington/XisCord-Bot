@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "voice/controller.hpp"
 #include "chat.hpp"
+#include "profile.hpp"
 
 void VoiceController::command(const Obj &data){
     if(worker)worker->write(QJsonDocument(data).toJson(QJsonDocument::Compact)+'\n');
@@ -127,7 +128,11 @@ void VoiceController::showOptions(){
     connect(pushBox,&QCheckBox::toggled,joinBox,&QCheckBox::setDisabled);
     connect(pushBox,&QCheckBox::toggled,panel,[this](bool value){
         push=value;releaseMic();audio();if(requested)update();draw();
-        chat->preferences.setValue("voiceOptions/"+user+"/push",push);
+        auto saved=botOptions();
+        saved.setValue("voiceOptions/"+user+"/push",push);
+        saved.sync();
+        if(saved.status()!=QSettings::NoError)
+            QMessageBox::warning(optionsPanel,"Push to talk","Could not save this setting. Check the microphone mode after restarting.");
     });
     layout->addWidget(label("With XisCord focused, use Ctrl+Shift+M to mute and Ctrl+Shift+D to deafen. Changing devices mutes the mic.","hint",true));
     auto done=new QPushButton("Done");layout->addWidget(done);

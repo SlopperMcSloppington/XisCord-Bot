@@ -40,9 +40,9 @@ bool Chat::restorePlace(const Rows &page) {
     }
     // Keep the fresh live cursor separate from the older reading window.
     resuming=true;following=false;enable(false);
-    const int key=epoch;
-    session->call(route(channel)+"?limit=50&around="+place.message,[=](Response r) {
-        if(key!=epoch || !resuming) return;
+    const auto version=historyVersion;
+    readHistory(route(channel)+"?limit=50&around="+place.message,[=](Response r) {
+        if(!resuming) return;
         resuming=false;
         if(r.kind=="retry") {
             activity.poll.failed(false,true);
@@ -56,7 +56,7 @@ bool Chat::restorePlace(const Rows &page) {
             displayAt(around,place);
         } else {
             places.erase(channel.toStdString());
-            if(r.denied()) {enable(false);activity.poll.failed(true,true);status(r.error);return;}
+            if(version!=historyVersion){refresh();return;}
             following=true;render(page);markRead();
         }
         schedule();

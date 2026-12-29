@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "window.hpp"
+#include "profile.hpp"
 
 void setTheme(QString name,QString accent) {
     QFile f(rootPath()+"/theme.qss");
@@ -51,7 +52,7 @@ void Chat::appearance() {
     for(int n:{11,12,13,14,15,16,18,20,22}) font->addItem(QString("%1 px").arg(n),n);
     for(int n:{80,90,100,110,125,150,175,200}) scale->addItem(QString("%1%").arg(n),n);
     font->setCurrentIndex(font->findData(preferences.value("fontPx",14).toInt()));
-    scale->setCurrentIndex(scale->findData(preferences.value("uiScale",100).toInt()));
+    scale->setCurrentIndex(scale->findData(interfaceScale()));
     layout->addWidget(label("Chat text size","name"));layout->addWidget(font);
     layout->addWidget(label("Interface scale · restart to apply","name"));layout->addWidget(scale);
     auto choose=new QPushButton;
@@ -79,7 +80,10 @@ void Chat::appearance() {
         preferences.setValue("theme",theme->currentText());
         preferences.setValue("accent",accent);
         preferences.setValue("fontPx",font->currentData());
-        preferences.setValue("uiScale",scale->currentData());
+        auto saved=botOptions();
+        saved.setValue("uiScale",scale->currentData());
+        saved.sync();
+        if(saved.status()!=QSettings::NoError)status("Could not save interface scale for next launch.");
         setTheme(theme->currentText(),accent);
         heights.clear();queueViewport();
         d->accept();
