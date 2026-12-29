@@ -1,0 +1,174 @@
+XisCord-Bot 3.0.0      Void Linux x86_64 glibc
+Native Qt 5 and Rust
+
+Sign in with a Discord bot token or use Offline preview without an account.
+Only bots can connect. The client supports server text and voice channels.
+
+1. Prepare a test server
+
+   Open https://discord.com/developers/applications in your browser.
+   Use an application you control. Install its bot on a test server
+   with the bot scope. Give it View Channel, Connect and Speak in the
+   voice channel. For text, give it View Channel, Read Message History
+   and Send Messages. Administrator access is unnecessary.
+
+   Use the bot token from the application's Bot page. Keep this token
+   private. Never paste it into a chat, bug report or terminal command.
+   The application ID, client secret and public key are different values.
+
+2. Run XisCord
+
+   Close any running XisCord bot client. Extract the entire archive
+   into a fresh directory. Open xiscord-v3 and run as your desktop user.
+
+       ./start-bot --version
+       ./start-bot --check
+       ./start-bot
+
+   The check verifies files, TLS, the audio worker and voice addresses
+   offline. V3 can unlock encrypted bot tokens from Bot 2, 3 and 4.
+   Use ./start-bot --compact on small screens.
+
+   Select Offline preview to explore local sample chats. You can send
+   local messages and try search. Voice is disabled. Exit preview takes
+   you back to the login screen.
+
+   Paste a bot token into the masked field. The optional "Bot " prefix
+   is accepted. Select Remember this bot on this device if you want to
+   save an encrypted token. Select Log In. Drafts stay in memory. Use
+   the settings gear or Ctrl+L to sign out.
+
+   Voice works without Message Content. To request ordinary message
+   content, first enable Message Content Intent on the bot's developer
+   page. Then open the login gear and select Request Message Content
+   intent before logging in.
+
+3. Save or remove bot tokens
+
+   After verification, choose how you want to unlock the bot. You can
+   also select Settings → Save encrypted bot token during a live session.
+
+   Local passphrase
+       Enter a unique passphrase of at least 12 characters twice. Keep
+       it somewhere safe. The passphrase stays on your device. XisCord
+       cannot recover a forgotten passphrase.
+
+   Desktop keyring
+       Choose this for one-click sign-in with an unlocked keyring.
+       It needs libsecret and a running Secret Service provider such as
+       GNOME Keyring or KeePassXC with Secret Service enabled. If the
+       service is unavailable, choose a local passphrase or cancel.
+       Anyone with access to your unlocked keyring and the encrypted
+       file can sign in as the bot.
+
+   Returning
+       Select the bot by its Discord ID, enter its passphrase if asked,
+       then choose Unlock and log in. No bot connects automatically.
+       Choose Enter a new bot token to add another bot. Each bot has
+       its own encrypted file. To update a token, sign in with the new
+       one, check Remember this bot and confirm Replace token.
+
+   Removing
+       Signing out keeps saved tokens. Choose Forget on the sign-in
+       screen to delete the selected local entry. This leaves the bot
+       installed and its token valid on Discord. If the keyring was
+       locked, remove the leftover XisCord Bot key there if prompted.
+       If a token is exposed, reset it on your application's Bot page.
+
+   Storage
+       The files are under ~/.local/share/xiscord-bot/ or
+       $XDG_DATA_HOME/xiscord-bot/. Filenames contain the bot ID.
+       The file header indicates the unlock method. Never share the
+       storage directory. The app does not read older personal logins.
+
+4. Test your microphone and voice connection
+
+   Open Discord on a second device and join a normal voice channel as
+   yourself. Headphones help prevent feedback. In XisCord select the same
+   server. When the connection is live, click the room under Voice
+   Channels below the text channels. Your text chat stays open. To
+   move, select another room. The client waits for the previous leave
+   to be confirmed before joining the new one.
+   If the server list is empty after installing the bot, use Settings
+   → Reload server list.
+
+   Manual joins start unmuted. The microphone opens when encrypted
+   audio is ready with another participant. You can press Mute while
+   joining or waiting. To start muted instead, turn on Join muted for
+   this session in Voice settings. Push-to-talk also starts muted.
+
+   To test a rejoin, leave the bot in the channel, disconnect the other
+   participant, then return. The bot should wait in the same room. When
+   encryption is ready again it resumes with your previous mute choice.
+   Check audio in both directions. Select a participant in the channel
+   or use the people button to change their local volume. The call
+   controls above the bot profile include mute, deafen and a red
+   disconnect button. When the sidebar is hidden in compact mode, the
+   controls move above the conversation.
+   Automatic reconnects after a network drop start muted.
+
+   Settings → Voice settings lets you select the input and output and
+   test the mic locally outside a call. Use PulseAudio or PipeWire with
+   its PulseAudio service. Ctrl+Shift+M toggles mute, Ctrl+Shift+D
+   toggles deafen and F8 works when push-to-talk is enabled.
+
+5. Read diagnostics
+
+   Open Diagnostics through the login gear, or choose Call diagnostics
+   in Settings. Select Refresh, then Copy last 30 to copy recent events.
+   To print up to 100 entries from the latest run, use
+
+       ./start-bot --log
+
+   Private logs are kept in ~/.local/state/xiscord-bot/ or under
+   $XDG_STATE_HOME/xiscord-bot/ until you remove them. The diagnostic
+   output records stages, timings and status codes. It omits tokens,
+   account IDs, message text and audio. Review any output before sharing.
+
+   gateway-ready, chat-live      The main bot connection is ready.
+   voice-joining                 A server voice channel was requested.
+   voice-state, voice-server     Both replies are needed in either order.
+   voice-worker                  The audio worker was requested.
+   voice-endpoint-normalized     The address needed reformatting.
+   voice-endpoint-ok             The worker accepted the server address.
+   voice-resolved                DNS returned a usable address.
+   voice-websocket               The secure voice connection opened.
+   voice-udp-ready               UDP discovery completed.
+   voice-transport               Media transport was negotiated.
+   voice-ready                   Encrypted audio is ready.
+   voice-securing                Audio paused during a participant change.
+   voice-group-reset             A new voice group was requested.
+   voice-group-retry             The bot sent a fresh key package.
+   voice-group-restored          The new encrypted group is ready.
+   voice-first-rx                An incoming frame was decrypted.
+   voice-first-tx                A microphone frame was sent.
+   voice-leave, voice-left       The bot left and Discord confirmed it.
+
+   voice-group-timeout or voice-group-limit means recovery stopped.
+   Use Retry to start a fresh connection. The first-rx and first-tx
+   markers appear only once for each voice worker.
+
+   If a join fails, share only the XC-DIAG lines from voice-joining
+   through voice-left for one attempt. Keep raw Gateway events, server
+   addresses, tokens, passphrases and saved files private.
+
+   HTTP 401 or Gateway 4004 means you should check the bot token.
+   HTTP 403 means you should check the bot's channel permissions.
+   Gateway 4014 means an intent was refused. Sign out and reconnect
+   with Message Content unchecked or enable it in the Developer Portal.
+   Use the gear to sign out before retrying after a Gateway rejection.
+
+6. Dependencies and integrity
+
+   This package targets Void Linux x86_64 glibc. If libraries are missing,
+   install the required packages from the Void repositories.
+
+       sudo xbps-install -S qt5-core qt5-gui qt5-network qt5-widgets qt5-svg qt5-imageformats glib glib-networking libsoup3 libcrypto3 libssl3 libpulseaudio opus ca-certificates
+
+   To check the extracted files from the top-level directory, run
+
+       sha256sum -c SHA256SUMS --quiet
+
+   Source code, licence, credits, build instructions and tests are
+   in source/. This release was tested with simulated Discord replies
+   and local encrypted audio. A live Discord login and call remain unverified.

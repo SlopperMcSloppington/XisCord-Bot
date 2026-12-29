@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "chat.hpp"
+void Chat::refresh() {
+    if(sending || session->authPaused()) return;
+    if(channel.isEmpty()) {
+        if(server.isEmpty()) reload();
+        else chooseServer(server);
+        return;
+    }
+    ++epoch;
+    poll.stop();revisions.stop();
+    loading=restoring=revising=resuming=false;
+    activity.poll={};
+    activity.poll.full=true;
+    status("Loading messages…");
+    updateMessages();
+}
+void Chat::schedule() {
+    if(session->demo || session->authPaused() || sending || resuming || channel.isEmpty()) return;
+    auto &p=activity.poll;
+    // On a shared Gateway, only fetch on a dispatch, catch-up, or failure. Keep the
+    // normal revision checks, and restore ordinary polling during an outage.
+    if(!session->sharedGateway() || !live || p.full || p.backoff || session->delay()) {
+        if(int delay=p.schedule(session->delay())) poll.start(delay);
+    }
+    resumeVisibleChecks();
+}
+void Chat::resumeVisibleChecks() {
+    if(!session->demo && !session->authPaused() && !sending && !resuming && !channel.isEmpty() && thread->viewport()->isVisible() &&
+       !window()->isMinimized() && activity.poll.can_revise() && !revisions.isActive() &&
+       !revisions.property("denied").toBool()) revisions.start();
+}
+void Chat::nudge() {
+    if(session->demo || session->authPaused() || sending || channel.isEmpty()) return;
+    if(live && session->sharedGateway() && !activity.poll.busy && !poll.isActive() && activity.poll.can_revise()){
+        poll.start(qMax(80,session->delay()));return;
+    }
+    if(int ms=activity.poll.nudge(poll.remainingTime(),session->delay())) poll.start(ms);
+}
+void Chat::updateMessages() {
+    if(session->authPaused() || channel.isEmpty() || sending || resuming) return;
+    if(session->delay()) {schedule();return;}
+    auto action=activity.poll.begin();
+    if(action!=xc::Poll::Wait) requestPage(action==xc::Poll::History);
+}
+void Chat::requestPage(bool full) {
+    int key=epoch;
+    QString after=full?QString():latest;
+    QString path=str(xc::page_route(channel.toStdString(),after.toStdString(),false,xc::page_size));
+    session->call(path,[=](Response r){
+        if(key!=epoch) return;
+        auto &state=activity.poll;
+        if(!r.ok() || !r.data.isArray()) {
+            state.failed(r.denied(),full);
+            poll.stop();revisions.stop();
+            auto error=r.ok()?QString("Invalid message list."):r.error;
+            if(!session->delay()) networkOk=r.denied();
+            updateConnection();
+            if(r.denied()) {discardPage(channel);render({});enable(false);status(error+" Auto-refresh paused. F5 to retry.");}
+            else status(error+" Retrying automatically.");
+            schedule();return;
+        }
+        bool again=state.complete();
+        networkOk=true;
+        auto data=r.data.toArray();
+        auto batch=ordered(data,channel,after);
+        if(batch.size()>xc::page_size) batch=batch.mid(batch.size()-xc::page_size);
+        reconcileSend(batch);
+        if(full) {
+            revisions.setProperty("denied",false);
+            older=data.size()>=xc::page_size;
+            following=true;detached=false;
+            latest=batch.isEmpty()?QString():id(batch.last());
+            if(auto count=activity.unread.get(channel.toStdString())) {
+                divider=str(count->first);
+            }
+            activity.remember(channel.toStdString(),latest.toStdString());
+            jump->hide();jump->setText("New messages ↓");
+            enable(true);
+            status(failures.contains(channel)?failures.take(channel):QString());
+            if(!restorePlace(batch)) {render(batch);markRead();}
+            channelWelcome();
+        } else {
+            if(notice->text().endsWith("Retrying automatically.") || (!batch.isEmpty() && notice->text()=="No messages to show.")) status();
+            for(auto &m:batch) m["channel_id"]=channel;
+            incomingBatch(batch,server);
+            if(!batch.isEmpty()) addMessages(batch);
+        }
+        updateConnection();schedule();
+        if(again || (live && session->sharedGateway() && !full && data.size()>=xc::page_size && !batch.isEmpty())) nudge();
+    });
+}
+void Chat::bottom() {
+    places.erase(channel.toStdString());
+    if(detached || resuming) {refresh();return;}
+    following=true;jump->hide();
+    bar()->setValue(bar()->maximum());markRead();
+}
+void Chat::addMessages(Rows batch) {
+    int limit=rowLimit();
+    if(batch.isEmpty()) return;
+    emptyPanel->hide();
+    latest=id(batch.last());
+    // A POST can finish before the poll sees its message. Merge by ID
+    // so a concurrent incoming message cannot be skipped or duplicated.
+    if(!rows.isEmpty() && !earlier(id(rows.last()),id(batch.first()))) {
+        QSet<QString> existing;
+        for(const auto &m:rows) existing.insert(id(m));
+        batch.erase(std::remove_if(batch.begin(),batch.end(),[&](const Obj &m){return existing.contains(id(m));}),batch.end());
+        if(batch.isEmpty()) return;
+    }
+    if(!following) {jump->setText("New messages ↓");jump->show();}
+    if(detached || (!following && batch.size()+rows.size()>limit)) {
+        detached=true;jump->setText("Jump to latest ↓");return;
+    }
+    // When the hidden tail is already detached from its widgets, append in
+    // place. Retain the generic merge for concurrent sends and out-of-order IDs.
+    if(deferredTail && following && !detached && findPanel->isHidden() &&
+       (!thread->isVisible() || window()->isMinimized()) && !rows.isEmpty() &&
+       earlier(id(rows.constLast()),id(batch.constFirst())) && batch.size()<=limit){
+        const int trim=rows.size()+batch.size()-limit;
+        if(trim>0){
+            if(!reveals.isEmpty()||!shownFiles.isEmpty()){
+                for(int i=0;i<trim;++i){
+                    const auto mid=id(rows.at(i));
+                    reveals.remove(mid);shownFiles.remove(mid);
+                }
+            }
+            rows.remove(0,trim);older=true;
+        }
+        rows+=batch;
+        return;
+    }
+    Rows next=rows+batch;
+    if(!rows.isEmpty() && earlier(id(batch.first()),id(rows.last())))
+        std::sort(next.begin(),next.end(),[](const Obj &a,const Obj &b){return earlier(id(a),id(b));});
+    if(next.size()>limit) {older=true;next.remove(0,next.size()-limit);}
+    render(next,!following);
+}
+bool Chat::eventFilter(QObject *obj,QEvent *event) {
+    if(event->type()==QEvent::Hide) revisions.stop();
+    if(event->type()==QEvent::Show) resumeVisibleChecks();
+    if(event->type()==QEvent::Resize || event->type()==QEvent::Show) queueViewport();
+    if(obj==thread->viewport() && event->type()==QEvent::Wheel) {
+        int delta=static_cast<QWheelEvent*>(event)->angleDelta().y();
+        if(delta>0 && bar()->value()==0) loadOlder();
+        if(delta<0 && bar()->value()==bar()->maximum() && detached) loadNewer();
+    }
+    return false;
+}
+void Chat::loadOlder() {
+    if(loading || restoring || !older || rows.isEmpty() || sending || !editor->isEnabled() || session->delay()) return;
+    loading=true;
+    auto first=id(rows.first());
+    int key=epoch;
+    // Retain at least half of a 50-row window when paging in economy mode.
+    int requested=qMin(xc::page_size,rowLimit()/2);
+    auto path=str(xc::page_route(channel.toStdString(),first.toStdString(),true,requested));
+    session->call(path,[=](Response r){
+        if(key!=epoch) return;
+        loading=false;
+        if(!r.ok() || !r.data.isArray()) {status(r.ok()?"Unable to load older messages.":r.error);return;}
+        if(rows.isEmpty() || id(rows.first())!=first || bar()->value()>thread->height()) return;
+        auto data=r.data.toArray();
+        auto batch=ordered(data,channel);
+        while(!batch.isEmpty() && !earlier(id(batch.last()),first)) batch.removeLast();
+        older=!batch.isEmpty() && data.size()>=requested;
+        if(batch.size()>rowLimit()/2) batch=batch.mid(batch.size()-rowLimit()/2);
+        if(batch.isEmpty()) return;
+        following=false;
+        Rows next=batch+rows;
+        int limit=rowLimit();
+        if(next.size()>limit) {
+            next.resize(limit);detached=true;
+            jump->setText("Jump to latest ↓");jump->show();
+        }
+        render(next,true);
+    });
+}
+
+void Chat::loadNewer() {
+    if(loading || restoring || !detached || rows.isEmpty() || sending || !editor->isEnabled() || session->delay()) return;
+    const auto cursor=id(rows.constLast());
+    const int key=epoch,requested=qMin(xc::page_size,rowLimit()/2);
+    loading=true;
+    auto path=str(xc::page_route(channel.toStdString(),cursor.toStdString(),false,requested));
+    session->call(path,[=](Response r){
+        if(key!=epoch) return;
+        loading=false;
+        if(!r.ok() || !r.data.isArray()) {status(r.ok()?"Unable to load newer messages.":r.error);return;}
+        if(!detached || rows.isEmpty() || cursor!=id(rows.constLast()) || bar()->maximum()-bar()->value()>thread->height()) return;
+        auto data=r.data.toArray();
+        auto batch=ordered(data,channel,cursor);
+        const int limit=rowLimit();
+        const bool clipped=batch.size()>limit/2;
+        if(clipped) batch.resize(limit/2);
+        const auto end=batch.isEmpty()?cursor:id(batch.constLast());
+        // Never advance the live polling cursor while navigating history.
+        detached=clipped || (data.size()>=requested && (latest.isEmpty() || earlier(end,latest)));
+        if(batch.isEmpty()) {
+            detached=false;
+            following=bar()->maximum()-bar()->value()<=12;
+            if(following) {jump->hide();markRead();}
+            return;
+        }
+        auto next=rows+batch;
+        if(next.size()>limit) {next.remove(0,next.size()-limit);older=true;}
+        following=false;
+        render(std::move(next),true);
+        jump->setText("Jump to latest ↓");jump->show();
+    });
+}
+
+QStringList Chat::visibleIds() const {
+    QStringList ids;
+    if(!thread->viewport()->isVisible() || window()->isMinimized() || loading || restoring ||
+       sending || !activity.poll.can_revise()) return ids;
+    int top=bar()->value(),bottom=top+thread->viewport()->height();
+    for(int i=qMax(0,firstPaint);i<=lastPaint && i<rows.size();++i) {
+        const auto mid=id(rows.at(i));
+        auto w=rendered.value(mid);
+        if(!w) continue;
+        if(w->y()>=bottom) break;
+        if(w->isVisible() && w->y()+w->height()>top) ids<<mid;
+    }
+    return ids.mid(qMax(0,ids.size()-100));
+}
+static QString nextDecimal(QString id) {
+    for(int i=id.size()-1;i>=0;--i) {
+        if(id[i]!='9') {id[i]=QChar(id.at(i).unicode()+1);return id;}
+        id[i]='0';
+    }
+    return "1"+id;
+}
+void Chat::revise() {
+    if(revising || channel.isEmpty() || session->delay() || !revisions.isActive()) return;
+    const auto ids=visibleIds();
+    if(ids.isEmpty()) return;
+    revising=true;
+    const int key=epoch;
+    auto valid=[=](const Obj &m){return validId(id(m)) && m["channel_id"].toString()==channel &&
+        m["content"].isString() && !earlier(ids.last(),id(m));};
+    auto finish=[=](QHash<QString,Obj> changes,QSet<QString> missing) {
+        if(epoch!=key) return;
+        revising=false;
+        QHash<QString,Obj> updates;
+        QSet<QString> deleted;
+        for(auto mid:visibleIds()) if(ids.contains(mid)) {
+            if(changes.contains(mid)) updates.insert(mid,changes[mid]);
+            if(missing.contains(mid)) deleted.insert(mid);
+        }
+        if(!updates.isEmpty() || !deleted.isEmpty()) applyRevisions(updates,deleted);
+    };
+    auto denied=[this]{revising=false;revisions.stop();revisions.setProperty("denied",true);};
+    auto confirm=[=](QString mid,QHash<QString,Obj> changes,QSet<QString> missing) {
+        session->call(route(channel)+"/"+mid,[=](Response r) mutable {
+            if(epoch!=key) return;
+            if(r.denied()) {denied();return;}
+            auto m=r.data.toObject();
+            if(r.kind=="missing") missing.insert(mid);
+            else if(r.ok() && id(m)==mid && valid(m)) changes[mid]=m;
+            finish(changes,missing);
+        });
+    };
+    auto cursor=nextDecimal(ids.last());
+    if(ids.size()==1 || cursor.size()>20) {confirm(ids.last(),{},{});return;}
+    auto path=str(xc::page_route(channel.toStdString(),cursor.toStdString(),true,ids.size()));
+    session->call(path,[=](Response r){
+        if(epoch!=key) return;
+        if(r.denied()) {denied();return;}
+        auto page=r.data.toArray();
+        if(!r.ok() || !r.data.isArray() || page.size()>ids.size()) {revising=false;return;}
+        QString low;
+        QHash<QString,Obj> changes;
+        QSet<QString> missing;
+        for(auto v:page) {
+            auto m=v.toObject();
+            if(!valid(m) || changes.contains(id(m))) {revising=false;return;}
+            changes[id(m)]=m;
+            if(low.isEmpty() || earlier(id(m),low)) low=id(m);
+        }
+        // Only a covered gap is evidence of deletion. Verify a single
+        // ambiguous oldest ID, even if the whole page is empty.
+        for(auto mid:ids) if(!low.isEmpty() && !earlier(mid,low) && !changes.contains(mid)) missing.insert(mid);
+        if(page.size()<ids.size() && (low.isEmpty() || earlier(ids.first(),low)) && visibleIds().contains(ids.first()))
+            confirm(ids.first(),changes,missing);
+        else finish(changes,missing);
+    });
+}
+static QJsonValue stableMedia(QJsonValue value) {
+    if(value.isArray()) {
+        Array a;
+        for(auto v:value.toArray()) a.append(stableMedia(v));
+        return a;
+    }
+    if(!value.isObject()) return value;
+    auto o=value.toObject();
+    for(auto k:o.keys()) {
+        auto s=o[k].toString();
+        if((k=="url" || k=="proxy_url") && (s.startsWith("https://cdn.discordapp.com/") ||
+           s.startsWith("https://media.discordapp.net/"))) o[k]=s.section('?',0,0);
+        else if(o[k].isArray() || o[k].isObject()) o[k]=stableMedia(o[k]);
+    }
+    return o;
+}
+static bool reviseFields(Obj &old,const Obj &update) {
+    for(auto k:{"content","edited_timestamp","attachments","embeds","flags","pinned"}) {
+        const auto value=update.value(k);
+        if(value.isUndefined() || old.value(k)==value) continue;
+        if((QString(k)=="attachments" || QString(k)=="embeds") && stableMedia(old.value(k))==stableMedia(value)) continue;
+        if(QString(k)=="flags" && ((old.value(k).toInt()^value.toInt())&4)==0) continue;
+        for(auto field:{"content","edited_timestamp","attachments","embeds","flags","pinned","mentions"})
+            if(update.contains(field)) old[field]=update.value(field);
+        return true;
+    }
+    return false;
+}
+void Chat::applyRevisions(QHash<QString,Obj> updates,QSet<QString> deleted) {
+    if(updates.isEmpty() && deleted.isEmpty()) return;
+    // Keep Qt's shared page until a real change. Reading an absent reference
+    // through non-const operator[] would insert a null and invalidate the row.
+    Rows next=rows;
+    for(int i=rows.size()-1;i>=0;--i) {
+        const auto &row=rows.at(i);
+        const auto mid=id(row);
+        if(deleted.contains(mid)) {next.removeAt(i);continue;}
+        auto m=row;
+        const auto update=updates.constFind(mid);
+        bool changed=update!=updates.cend() && reviseFields(m,update.value());
+        auto ref=row.value("referenced_message").toObject();
+        if(!ref.isEmpty()) {
+            const auto parent=id(ref);
+            if(deleted.contains(parent)) {m.remove("referenced_message");changed=true;}
+            else {
+                const auto edit=updates.constFind(parent);
+                if(edit!=updates.cend() && reviseFields(ref,edit.value())) {
+                    m["referenced_message"]=ref;
+                    changed=true;
+                }
+            }
+        }
+        if(changed) next[i]=std::move(m);
+    }
+    if(deleted.contains(id(reply))) {reply={};updateContext();}
+    if(next.constData()==rows.constData()) return;
+    render(next,!following);
+    if(rows.isEmpty() && !detached)status();
+    channelWelcome();
+}

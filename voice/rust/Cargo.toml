@@ -1,0 +1,25 @@
+[package]
+name = "xiscord_audio"
+version = "3.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+[features]
+microcord = []
+
+[dependencies]
+serde_json = "1"
+tungstenite = { version = "0.28", features = ["native-tls"] }
+chacha20poly1305 = "0.10"
+getrandom = "0.3"
+zeroize = "1"
+libc = "0.2"
+davey = { version = "=0.2.1", default-features = false }
+[profile.release]
+opt-level = 2
+debug = 0
+codegen-units = 8
+
+[dev-dependencies]
+openmls = "=0.8.3"
+openmls_basic_credential = "=0.5.0"
+openmls_rust_crypto = "=0.5.1"

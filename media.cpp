@@ -1,0 +1,581 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "media.hpp"
+#include "profile.hpp"
+#include <unistd.h>
+#include <atomic>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+static QSize fit(QSize s,QSize bounds) {
+    return bounds.width()>=s.width() && bounds.height()>=s.height()?s:
+           s.scaled(bounds,Qt::KeepAspectRatio).expandedTo({1,1});
+}
+int rssKiB() {
+    QFile f("/proc/self/statm");
+    if(!f.open(QIODevice::ReadOnly)) return 0;
+    return int(f.readLine().split(' ').value(1).toLongLong()*sysconf(_SC_PAGESIZE)/1024);
+}
+Frame decodeFrame(QByteArray data,bool gif,QSize limit) {
+    xc::View raw(data.constData(),data.size());
+    int frames=gif?xc::gif_frames(raw):0;
+    auto fmt=gif?(frames?"gif":nullptr):xc::still_format(raw);
+    if(!fmt) return {};
+    QBuffer buffer(&data);
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader reader(&buffer,fmt);
+    reader.setAutoDetectImageFormat(false);
+    reader.setAutoTransform(true);
+    QSize size=reader.size();
+    auto pixels=qint64(size.width())*size.height();
+    if(size.isEmpty() || qMax(size.width(),size.height())>8192 || pixels>5000000 ||
+       (raw.substr(0,4)=="\x89PNG" && raw.size()>24 && raw[24]==16 && pixels>2500000)) return {};
+    if(frames>1) limit={380,236};
+    reader.setScaledSize(fit(size,limit));
+    auto image=reader.read();
+    if(image.isNull()) return {};
+    return {image,frames>1?data:QByteArray()};
+}
+static QStringList names(Obj o) {
+    return {o["filename"].toString().toLower(),QUrl(o["url"].toString()).fileName().toLower(),
+        QUrl(o["proxy_url"].toString()).fileName().toLower()};
+}
+static bool spoiled(Obj o) {
+    if(o["is_spoiler"].toBool() || (o["flags"].toInt()&8)) return true;
+    for(auto n:names(o)) if(n.startsWith("spoiler_")) return true;
+    return false;
+}
+static bool animated(Obj o) {
+    if(o["content_type"].toString().section(';',0,0).toLower()=="image/gif") return true;
+    for(auto n:names(o)) if(n.endsWith(".gif")) return true;
+    return false;
+}
+static bool still(QString s) {
+    return s.endsWith(".png") || s.endsWith(".webp") || s.endsWith(".jpg") || s.endsWith(".jpeg");
+}
+static QStringList sources(Obj o,bool demo) {
+    if(o["flags"].toInt()&0xf1) return {};
+    bool gif=animated(o),image=false;
+    QString mime=o["content_type"].toString().toLower().section(';',0,0);
+    QString file=o["filename"].toString().toLower();
+    for(auto n:names(o)) {
+        if(n.endsWith(".gifv") || n.endsWith(".apng")) return {};
+        image|=still(n);
+    }
+    bool binary=mime.isEmpty() || mime=="application/octet-stream";
+    bool large=o["size"].toDouble()>xc::preview_limit;
+    if(gif) {
+        if(large || still(file) || (!binary && mime!="image/gif")) return {};
+    } else if(o["is_animated"].toBool() || (!(binary && image) &&
+        !QStringList{"image/jpeg","image/png","image/jpg","image/webp"}.contains(mime))) return {};
+    QStringList urls;
+    if(demo) {
+        auto path=o["demo_path"].toString();
+        if(!path.isEmpty() && (gif?file.endsWith(".gif"):still(file))) urls<<path;
+        return urls;
+    }
+    QSize size(o["width"].toInt(),o["height"].toInt());
+    for(auto key:{"url","proxy_url"}) {
+        auto url=o[key].toString();
+        if(!previewUrl(url)) continue;
+        QUrl u(url);
+        if(gif && still(u.fileName().toLower())) continue;
+        if(!gif && u.host()=="media.discordapp.net" && !size.isEmpty() && size.width()<=100000 && size.height()<=100000) {
+            auto small=fit(size,{960,720});
+            if(small!=size) urls.prepend(url+(url.contains('?')?"&":"?")+QString("width=%1&height=%2").arg(small.width()).arg(small.height()));
+        }
+        if(!large) urls<<url;
+    }
+    urls.removeDuplicates();
+    return urls;
+}
+Rows Media::embeds(Obj m) {
+    Rows out;
+    if(m["flags"].toInt()&4) return out;
+    for(auto v:m["embeds"].toArray()) {
+        auto e=v.toObject();
+        auto type=e["type"].toString();
+        if(type!="image" && type!="rich" && type!="gifv") continue;
+        auto o=e["image"].toObject();
+        if(o.isEmpty() && type!="rich") o=e["thumbnail"].toObject();
+        if(!o.isEmpty() && (animated(o) || (type!="gifv" && !e["video"].isObject()))) out<<o;
+    }
+    return out;
+}
+QWidget *Media::attachment(Obj o,bool embed,bool shown,std::function<void()> onReveal) {
+    auto w=panel("attachment");
+    auto column=box(w,false,{},3);
+    auto show=[=]{
+        if(w->property("shown").toBool()) return;
+        w->setProperty("shown",true);
+        auto urls=economy?QStringList():sources(o,bool(session->demo));
+        auto name=o["filename"].toString("Open image");
+        auto original=session->demo?o["demo_path"].toString():o["url"].toString();
+        if(!session->demo && !previewUrl(original)) original.clear();
+        if(!urls.isEmpty()) {
+            auto tile=new Tile(this,urls,name,animated(o));
+            tile->originalSource=original;
+            tiles<<tile;
+            column->addWidget(tile,0,Qt::AlignLeft);
+            schedule();
+        }
+        QString suffix=QFileInfo(name).suffix().toLower();
+        auto mime=o["content_type"].toString().section(';',0,0);
+        if((suffix=="mp4" || suffix=="webm" || mime=="video/mp4" || mime=="video/webm") &&
+           (session->demo || previewUrl(o["url"].toString())) && o["size"].toDouble()<=16*1024*1024) {
+            auto play=new QPushButton("▶  Play video");
+            play->setObjectName("playClip");
+            play->setToolTip("Open in the native player · up to 16 MiB");
+            connect(play,&QPushButton::clicked,play,[this,o,play]{playClip(o,play);});
+            column->addWidget(play,0,Qt::AlignLeft);
+        }
+        auto link=label(name,"file",true);
+        if(!original.isEmpty() && (mime.startsWith("image/") || still(name.toLower()) || animated(o) || !urls.isEmpty())) {
+            link->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(link,&QWidget::customContextMenuRequested,link,[this,link,original,name](QPoint p){
+                auto menu=new QMenu(link);
+                menu->setAttribute(Qt::WA_DeleteOnClose);
+                menu->addAction("Save original image…",this,[this,original,name]{saveOriginal(original,name);});
+                menu->popup(link->mapToGlobal(p));
+            });
+        }
+        link->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        auto url=o["url"].toString();
+        QUrl u(url,QUrl::StrictMode);
+        if(u.isValid() && u.scheme()=="https" && u.userInfo().isEmpty() &&
+           (embed || u.host()=="cdn.discordapp.com" || u.host()=="media.discordapp.net")) {
+            link->setTextFormat(Qt::RichText);
+            link->setText("<a style=\"color:#79c6ff\" href=\""+url.toHtmlEscaped()+"\">"+name.toHtmlEscaped()+"</a>");
+            connect(link,&QLabel::linkActivated,w,safeLink);
+        }
+        column->addWidget(link);
+    };
+    if(spoiled(o) && !shown) {
+        auto mask=label();
+        mask->setTextFormat(Qt::RichText);
+        mask->setTextInteractionFlags(Qt::LinksAccessibleByMouse|Qt::LinksAccessibleByKeyboard);
+        mask->setText(spoilerLink(0));
+        column->addWidget(mask);
+        connect(mask,&QLabel::linkActivated,w,[=]{mask->hide();if(onReveal) onReveal();show();});
+    } else show();
+    return w;
+}
+Tile::Tile(Media *m,QStringList sources,QString name,bool animated):
+    media(m),urls(sources),title(name),gif(animated) {
+    setObjectName("preview");
+    setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(this,&QWidget::customContextMenuRequested,this,[this](QPoint p){media->imageMenu(this,mapToGlobal(p));});
+    setText("Loading…");
+    setFixedSize(100,30);
+    setFocusPolicy(Qt::StrongFocus);
+    setCursor(Qt::PointingHandCursor);
+    badge=new QLabel(this);
+    badge->setStyleSheet("background:#16191f;color:white;font-weight:bold;padding:4px;border-radius:4px");
+    badge->move(5,5);
+    badge->setAttribute(Qt::WA_TransparentForMouseEvents);
+    badge->hide();
+}
+QSize Media::previewBounds() const {
+    const int width=thread->viewport()->width();
+    return compact?QSize(qBound(96,width-80,320),192):QSize(qBound(96,width-112,380),236);
+}
+void Tile::present(Frame f) {
+    frame=f;
+    badge->hide();
+    if(f.image.isNull()) { clear(); return; }
+    auto s=fit(f.image.size(),media->previewBounds());
+    setFixedSize(s);
+    setPixmap(QPixmap::fromImage(f.image.scaled(s,Qt::KeepAspectRatio,Qt::SmoothTransformation)));
+    if(!f.animation.isEmpty()) {
+        badge->setText("▶ GIF");
+        badge->adjustSize();
+        badge->show();
+    }
+}
+void Tile::mousePressEvent(QMouseEvent *e) {
+    if(e->button()==Qt::LeftButton) media->click(this);
+    else QLabel::mousePressEvent(e);
+}
+void Tile::keyPressEvent(QKeyEvent *e) {
+    if(e->key()==Qt::Key_Space || e->key()==Qt::Key_Enter || e->key()==Qt::Key_Return) media->click(this);
+    else if(e->key()==Qt::Key_Escape) media->stop();
+    else QLabel::keyPressEvent(e);
+}
+Media::Media(QScrollArea *area,Session *s,QObject *parent):QObject(parent),thread(area),session(s) {
+    // Large image decodes leave unused pages in the worker arenas. On glibc,
+    // ask for these pages back once after a burst, outside the paint path.
+    reclaim.setSingleShot(true);
+    connect(&reclaim,&QTimer::timeout,this,[this]{
+#ifdef __GLIBC__
+        if(!active && !movie && player.state()==QProcess::NotRunning && rssKiB()>64*1024) malloc_trim(0);
+#endif
+    });
+    pending.setSingleShot(true);
+    connect(&pending,&QTimer::timeout,this,&Media::scan);
+    monitor.setTimerType(Qt::VeryCoarseTimer);
+    connect(&monitor,&QTimer::timeout,this,&Media::checkPressure);
+    monitor.start(3000);
+    player.setStandardOutputFile(QProcess::nullDevice());
+    player.setStandardErrorFile(QProcess::nullDevice());
+    connect(&player,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this](int code){
+        if(clipButton) clipButton->setText(code?"Playback failed · retry":"▶  Play video");
+        clipButton.clear();clip.reset();
+    });
+    connect(&player,&QProcess::errorOccurred,this,[this](auto error){
+        if(error==QProcess::FailedToStart) {
+            if(clipButton) clipButton->setText("Install ffmpeg to play");
+            clipButton.clear();clip.reset();
+        }
+    });
+    area->viewport()->installEventFilter(this);
+    connect(area->verticalScrollBar(),&QScrollBar::valueChanged,this,[this]{schedule();});
+    connect(area->verticalScrollBar(),&QScrollBar::rangeChanged,this,[this]{schedule();});
+}
+bool Media::eventFilter(QObject *,QEvent *e) {
+    if(e->type()==QEvent::Hide) {
+        stop();monitor.stop();pending.stop();
+        for(auto t:tiles) if(t && !t->frame.image.isNull()) t->present({});
+        reclaim.start(200);
+    }
+    if(e->type()==QEvent::Show && !monitor.isActive()) {checkPressure();monitor.start(3000);}
+    if(e->type()==QEvent::Resize) {
+        for(auto t:tiles) if(t && !t->frame.image.isNull() && t->size()!=fit(t->frame.image.size(),previewBounds())) {
+            if(t==playing) stop();
+            t->present(t->frame);
+        }
+    }
+    if(e->type()==QEvent::Resize || e->type()==QEvent::Show) schedule();
+    return false;
+}
+void Media::schedule() { if(!tiles.isEmpty() && !pending.isActive() && thread->isVisible()) pending.start(30); }
+void Media::scan() {
+    auto view=thread->viewport();
+    if(!view->isVisible() || thread->window()->isMinimized() || conserving) {stop();return;}
+    if(movie && (!playing || !playing->isVisible())) stop();
+    if(underPressure()) {checkPressure();return;}
+    for(int i=tiles.size()-1;i>=0;--i) {
+        auto t=tiles.at(i);
+        if(!t) {tiles.removeAt(i);continue;}
+        QRect bounds(t->mapTo(view,QPoint()),t->size());
+        if(playing==t && !view->rect().intersects(bounds)) stop();
+        if(!t->isVisible() || !view->rect().adjusted(0,-90,0,90).intersects(bounds)) {
+            if(!t->frame.image.isNull()) t->present({});
+            continue;
+        }
+        if(t->failed || t->loading || !t->frame.image.isNull()) continue;
+        auto key=(t->gif?"gif:":"still:")+t->urls.first();
+        if(auto hit=cache.object(key)) t->present(*hit);
+        else if(inflight.contains(key)) {
+            inflight[key]<<t;
+            t->loading=true;
+        } else if(active<2 && !economy) {
+            ++active;
+            inflight[key]<<t;
+            t->loading=true;
+            request(key,t->urls,t->gif,0);
+        }
+    }
+}
+bool Media::nearby(Tile *tile) const {
+    if(!tile || !tile->isVisible() || thread->window()->isMinimized() || economy || conserving) return false;
+    auto view=thread->viewport();
+    return view->isAncestorOf(tile) && view->rect().adjusted(0,-90,0,90).intersects(QRect(tile->mapTo(view,QPoint()),tile->size()));
+}
+bool Media::needsPreview(const QString &key) const {
+    auto list=inflight.constFind(key);
+    return list!=inflight.cend() && std::any_of(list->cbegin(),list->cend(),[this](const auto &t){return nearby(t);});
+}
+void Media::finishPreview(const QString &key) {
+    --active;
+    for(auto t:inflight.take(key)) if(t) t->loading=false;
+    schedule();
+}
+void Media::request(QString key,QStringList urls,bool gif,int i) {
+    auto url=urls.at(i);
+    bool local=bool(session->demo);
+    ++decodeJobs;
+    auto file=local?session->demo->localFile(url):Upload{};
+    auto decode=[self=QPointer<Media>(this),key,urls,i,gif,local,file](QByteArray bytes){
+        // A request may outlive its chat. Release its slot without decoding
+        // or asking another media host if every recipient has scrolled away.
+        if(!self) return;
+        if(!self->needsPreview(key)) {self->finishPreview(key);return;}
+        QThreadPool::globalInstance()->start(QRunnable::create([=]() mutable {
+            if(local && file && file->unchanged()) bytes=UploadDevice(file).read(xc::preview_limit+1);
+            auto frame=decodeFrame(bytes,gif);
+            QTimer::singleShot(0,qApp,[=]{if(self) self->decoded(key,urls,gif,i,frame);});
+        }));
+    };
+    if(local) decode({});
+    else session->download(url,decode);
+}
+void Media::decoded(QString key,QStringList urls,bool gif,int i,Frame frame) {
+    if(!needsPreview(key)) {finishPreview(key);return;}
+    if(frame.image.isNull() && i+1<urls.size()) {
+        request(key,urls,gif,i+1);return;
+    }
+    --active;
+    auto targets=inflight.take(key);
+    if(!frame.image.isNull())
+        cache.insert(key,new Frame(frame),int(frame.image.sizeInBytes())+frame.animation.size());
+    for(auto t:targets) if(t) {
+        t->loading=false;
+        if(!nearby(t)) continue;
+        if(frame.image.isNull()) {t->failed=true;t->hide();}
+        else t->present(frame);
+    }
+    schedule();
+}
+void Media::stop() {
+    stopClip();
+    if(movie) { movie->stop();movie->deleteLater();movie=nullptr;reclaim.start(1500); }
+    if(playing) playing->present(playing->frame);
+    playing=nullptr;
+}
+void Media::click(Tile *t) {
+    bool same=t==playing;
+    stop();
+    if(same || conserving || t->frame.image.isNull()) return;
+    if(t->frame.animation.isEmpty()) {
+        auto d=new QDialog(thread);
+        d->setAttribute(Qt::WA_DeleteOnClose);
+        d->setWindowTitle(t->title);
+        auto l=tool({},"Close preview");
+        auto bounds=d->screen()->availableGeometry().size()-QSize(60,80);
+        auto size=fit(t->frame.image.size(),bounds);
+        l->setStyleSheet("padding:0");
+        l->setFixedSize(size);
+        l->setIconSize(size);
+        l->setIcon(QPixmap::fromImage(t->frame.image));
+        l->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(l,&QWidget::customContextMenuRequested,d,[this,l,tile=QPointer<Tile>(t)](QPoint p){
+            if(tile) imageMenu(tile,l->mapToGlobal(p));
+        });
+        connect(l,&QToolButton::clicked,d,&QDialog::accept);
+        box(d)->addWidget(l);
+        d->open();
+        return;
+    }
+    if(underPressure()) return;
+    playing=t;
+    movie=new QMovie(this);
+    auto buffer=new QBuffer(movie);
+    buffer->setData(t->frame.animation);
+    buffer->open(QIODevice::ReadOnly);
+    movie->setDevice(buffer);
+    movie->setFormat("gif");
+    movie->setCacheMode(QMovie::CacheNone);
+    movie->setScaledSize(t->size());
+    t->badge->setText("■ Stop");
+    t->badge->adjustSize();
+    auto current=movie;
+    connect(movie,&QMovie::frameChanged,t,[this,current,t]{if(movie==current) t->setPixmap(current->currentPixmap());});
+    connect(movie,&QMovie::finished,this,[this,current]{if(movie==current) stop();});
+    connect(movie,qOverload<QImageReader::ImageReaderError>(&QMovie::error),this,[this,current](auto err){
+        if(movie==current && err!=QImageReader::UnknownError) stop();
+    });
+    movie->start();
+}
+void Media::avatar(QWidget *w,Obj o,int size,bool guild) {
+    // A recycled row may have an earlier author's download in flight.
+    w->setProperty("photoUrl",QVariant());
+    auto apply=[w,size](QPixmap pm){
+        if(auto l=qobject_cast<QLabel*>(w)) l->setPixmap(pm);
+        else if(auto b=qobject_cast<QToolButton*>(w)) {b->setIcon(pm);b->setIconSize({size,size});}
+    };
+    const auto hash=o.value(guild?"icon":"avatar").toString();
+    QString url;
+    if(!session->demo && !hash.isEmpty() && validId(id(o)) && hash.size()<=128 && !conserving && !economy) {
+        url=QString("https://cdn.discordapp.com/")+(guild?"icons/":"avatars/")+id(o)+"/"+hash+".png?size=128";
+        if(auto pm=photos.object(url)) {apply(circle(size,{},{},*pm));return;}
+    }
+    apply(circle(size,guild?titleOf(o):display(o),id(o)));
+    if(url.isEmpty()) return;
+    w->setProperty("photoUrl",url);
+    w->setProperty("photoSize",size);
+    if(!waiting.contains(url)) icons.enqueue(url);
+    auto &targets=waiting[url];
+    if(!targets.contains(w)) targets.append(w);
+    nextIcon();
+}
+static bool needsAvatar(const QVector<QPointer<QWidget>> &targets,const QString &url) {
+    return std::any_of(targets.cbegin(),targets.cend(),[&](const auto &w){
+        return w && w->property("photoUrl").toString()==url;
+    });
+}
+void Media::nextIcon() {
+    while(!icons.isEmpty() && loadingIcons<3) {
+        auto url=icons.dequeue();
+        if(conserving || economy || !needsAvatar(waiting.value(url),url)) {waiting.remove(url);continue;}
+        ++loadingIcons;
+        auto apply=[self=QPointer<Media>(this),url](Frame frame) {
+            if(!self) return;
+            --self->loadingIcons;
+            auto targets=self->waiting.take(url);
+            if(!frame.image.isNull() && needsAvatar(targets,url) && !self->underPressure() && !self->economy) {
+                auto pm=QPixmap::fromImage(frame.image);
+                self->photos.insert(url,new QPixmap(pm));
+                for(auto w:targets) if(w && w->property("photoUrl").toString()==url) {
+                    auto photo=circle(w->property("photoSize").toInt(),{},{},pm);
+                    if(auto l=qobject_cast<QLabel*>(w.data())) l->setPixmap(photo);
+                    else if(auto b=qobject_cast<QToolButton*>(w.data())) b->setIcon(photo);
+                }
+            }
+            QTimer::singleShot(0,self,&Media::nextIcon);
+        };
+        // Disk I/O, parsing, resampling and encoding stay off the GUI thread.
+        QThreadPool::globalInstance()->start(QRunnable::create([self=QPointer<Media>(this),url,apply]{
+            auto saved=decodeFrame(cachedAvatar(url),false,{64,64});
+            QTimer::singleShot(0,qApp,[=]{
+                if(!self) return;
+                if(!saved.image.isNull() || self->economy || self->underPressure() ||
+                   !needsAvatar(self->waiting.value(url),url)) {apply(saved);return;}
+                self->session->download(url,[apply,url](QByteArray bytes){
+                    QThreadPool::globalInstance()->start(QRunnable::create([=]{
+                        auto frame=decodeFrame(bytes,false,{64,64});
+                        if(!frame.image.isNull()) {
+                            QBuffer output;output.open(QIODevice::WriteOnly);
+                            if(frame.image.save(&output,"PNG")) saveAvatar(url,output.data());
+                        }
+                        QTimer::singleShot(0,qApp,[=]{apply(frame);});
+                    }));
+                },true);
+            });
+        }));
+    }
+}
+void Media::setEconomy(bool yes) {
+    economy=yes;
+    if(yes) {
+        stop();cache.clear();photos.clear();emojiCache.clear();QPixmapCache::clear();
+        for(auto t:tiles) if(t) t->present({});
+    }
+    QPixmapCache::setCacheLimit(yes?1024:4096);
+    schedule();
+}
+QString Media::avatarFile(const QString &url) {
+    auto root=profileFolder(QStandardPaths::GenericCacheLocation);
+    if(root.isEmpty()) return {};
+    auto hash=QCryptographicHash::hash(url.toUtf8(),QCryptographicHash::Sha256).toHex();
+    return root+"/avatars/"+QString::fromLatin1(hash)+".png";
+}
+QByteArray Media::cachedAvatar(const QString &url) {
+    auto path=avatarFile(url);
+    QFileInfo info(path);
+    if(path.isEmpty() || !info.isFile() || info.isSymLink() || info.size()>65536 ||
+       info.lastModified().daysTo(QDateTime::currentDateTime())>=14) return {};
+    QFile f(path);
+    if(!f.open(QIODevice::ReadOnly)) return {};
+    auto bytes=f.read(65537);
+    if(bytes.size()>65536 || !bytes.startsWith("\x89PNG\r\n\x1a\n")) return {};
+    return bytes;
+}
+void Media::saveAvatar(const QString &url,QByteArray data) {
+    auto path=avatarFile(url);
+    if(path.isEmpty() || data.size()>65536 || !data.startsWith("\x89PNG\r\n\x1a\n")) return;
+    auto dir=QFileInfo(path).dir();
+    if(!QDir().mkpath(dir.path()) || QFileInfo(dir.path()).isSymLink()) return;
+    QFile::setPermissions(dir.path(),QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner);
+    QSaveFile f(path);
+    if(!f.open(QIODevice::WriteOnly) || !f.setPermissions(QFile::ReadOwner|QFile::WriteOwner) ||
+       f.write(data)!=data.size() || !f.commit()) return;
+    // Sweep periodically, outside the paint path. Never remove other file types.
+    static std::atomic<int> writes{0};
+    if((writes++%16)!=0) return;
+    auto entries=dir.entryInfoList({"*.png"},QDir::Files|QDir::NoSymLinks,QDir::Time);
+    int count=0;
+    qint64 bytes=0;
+    static const QRegularExpression valid("^[a-f0-9]{64}\\.png$");
+    for(auto &entry:entries) {
+        if(!valid.match(entry.fileName()).hasMatch()) continue;
+        bytes+=entry.size();
+        if(++count>368 || bytes>15*1024*1024 || entry.lastModified().daysTo(QDateTime::currentDateTime())>=14)
+            QFile::remove(entry.absoluteFilePath());
+    }
+}
+void Media::emoji(QString key,std::function<void(QString)> done) {
+    if(!validId(key) || economy || conserving) return;
+    if(auto hit=emojiCache.object(key)) {
+        QTimer::singleShot(0,this,[value=*hit,done]{done(value);});
+        return;
+    }
+    if(!emojiWaiting.contains(key)) {
+        if(emojiWaiting.size()>=64) return;
+        emojiQueue.enqueue(key);
+    }
+    if(emojiWaiting[key].size()<64) emojiWaiting[key].append(done);
+    nextEmoji();
+}
+void Media::nextEmoji() {
+    while(!emojiQueue.isEmpty() && emojiJobs<2) {
+        auto key=emojiQueue.dequeue();
+        if(economy || conserving) {emojiWaiting.remove(key);continue;}
+        ++emojiJobs;
+        auto complete=[self=QPointer<Media>(this),key](QByteArray bytes){
+            asyncFrame(bytes,{},false,{32,32},[self,key](Frame frame){
+                if(!self) return;
+                --self->emojiJobs;
+                auto callbacks=self->emojiWaiting.take(key);
+                QString src;
+                if(!self->economy && !self->underPressure() && !frame.image.isNull()) {
+                    QBuffer buffer;
+                    buffer.open(QIODevice::WriteOnly);
+                    if(frame.image.save(&buffer,"PNG")) src=QString::fromLatin1(buffer.data().toBase64());
+                }
+                if(!self->economy) self->emojiCache.insert(key,new QString(src));
+                for(auto &fn:callbacks) fn(src);
+                QTimer::singleShot(0,self,&Media::nextEmoji);
+            });
+        };
+        if(session->demo) {
+            QTimer::singleShot(0,this,[complete]{QFile file(asset("discord_purple"));file.open(QIODevice::ReadOnly);complete(file.readAll());});
+        } else session->emojiPng(key,complete);
+    }
+}
+void asyncFrame(QByteArray bytes,Upload file,bool gif,QSize limit,std::function<void(Frame)> done) {
+    QThreadPool::globalInstance()->start(QRunnable::create([=]() mutable {
+        if(file && file->size<=qint64(xc::preview_limit) && file->unchanged()) {
+            UploadDevice input(file);
+            bytes=input.read(file->size);
+            if(bytes.size()!=file->size) bytes.clear();
+        }
+        auto frame=decodeFrame(bytes,gif,limit);
+        QTimer::singleShot(0,qApp,[=]{done(frame);});
+    }));
+}
+void Media::checkPressure() {
+    const int rss=combinedKiB();
+    if(!conserving && rss>=budget*1024) {
+        conserving=true;
+        stop();
+        cache.clear();photos.clear();emojiCache.clear();QPixmapCache::clear();
+        for(auto t:tiles) if(t) t->present({});
+        if(pressureChanged) pressureChanged();
+    } else if(conserving && rss<(budget-16)*1024) {conserving=false;schedule();}
+}
+void Media::imageMenu(Tile *tile,QPoint where) {
+    auto frame=tile->frame;
+    if(frame.image.isNull()) return;
+    auto menu=new QMenu(thread);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    auto title=QFileInfo(tile->title).completeBaseName().left(90);
+    if(title.isEmpty() || title.startsWith('.')) title="image";
+    menu->addAction("Copy image",this,[frame]{QApplication::clipboard()->setImage(frame.image);});
+    if(!tile->originalSource.isEmpty())
+        menu->addAction("Save original image…",this,[this,source=tile->originalSource,name=tile->title]{saveOriginal(source,name);});
+    menu->addAction("Save preview as PNG…",this,[this,frame,title]{saveImage(frame.image,title);});
+    if(!frame.animation.isEmpty()) menu->addAction("Save animated GIF…",this,[this,frame,title]{
+        auto path=QFileDialog::getSaveFileName(thread,"Save GIF",title+".gif","GIF image (*.gif)");
+        if(path.isEmpty()) return;
+        QSaveFile file(path);
+        if(!file.open(QIODevice::WriteOnly) || file.write(frame.animation)!=frame.animation.size() || !file.commit())
+            QMessageBox::warning(thread,"XisCord","Could not save the GIF.");
+    });
+    menu->popup(where);
+}
+void Media::saveImage(QImage image,QString name) {
+    auto path=QFileDialog::getSaveFileName(thread,"Save displayed image",name+".png","PNG image (*.png)");
+    if(path.isEmpty()) return;
+    QSaveFile file(path);
+    if(!file.open(QIODevice::WriteOnly) || !image.save(&file,"PNG") || !file.commit())
+        QMessageBox::warning(thread,"XisCord","Could not save the image.");
+}

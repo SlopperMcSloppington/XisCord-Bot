@@ -1,0 +1,14 @@
+/build/
+/dist/
+/xiscord
+/xiscord-audio
+/voice/rust/target/
+*.deb
+*.o
+*.d
+/crates.tar
+.env
+.env.*
+*.log
+*.enc
+*.xcb

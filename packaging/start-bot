@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+set -eu
+umask 077
+ulimit -c 0
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+cd "$here"
+if [ ! -x ./xiscord-bot ]; then
+    echo "Missing or non-executable client. Extract the complete archive on a Linux filesystem." >&2
+    exit 1
+fi
+export MALLOC_ARENA_MAX=2
+exec ./xiscord-bot "$@"

@@ -1,0 +1,581 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Exercise the bot client code with local HTTP replies and a socket pair.
+// This test binary is never shipped in the application directory.
+#include "window.hpp"
+#include "version.hpp"
+#include <cstdio>
+#include <cstdlib>
+#ifndef XC_SOUP
+#error "Bot fixtures need libsoup"
+#endif
+static int checks=0;
+#define CHECK(expr) do {++checks; if(!(expr)){std::fprintf(stderr,"FAIL %s:%d  %s\n",__FILE__,__LINE__,#expr);std::abort();}} while(false)
+static void wait(int ms=50) {
+    QEventLoop loop;
+    QTimer::singleShot(ms,&loop,&QEventLoop::quit);
+    loop.exec();
+}
+#include "fixture_network.hpp"
+static void capture(QWidget &view,const char *name){
+    const auto path=qEnvironmentVariable("XC_SHOTS");
+    if(!path.isEmpty())CHECK(view.grab().save(path+"/"+name+".png"));
+}
+struct StoreCheck {
+    static void until(std::function<bool()> ok){
+        for(int i=0;i<700&&!ok();++i)wait(10);
+        CHECK(ok());
+    }
+    static void keyring(){
+        QHash<QByteArray,QByteArray> keys;
+        bool locked=true;
+        botstore::Store store({},[&](botstore::Action action,const QByteArray &slot,const QByteArray &key){
+            if(locked)throw botstore::Error{"Desktop keyring locked."};
+            if(action==botstore::Action::Store)keys[slot]=key;
+            if(action==botstore::Action::Forget)keys.remove(slot);
+            return keys.value(slot);
+        });
+        {
+            FixtureGateway ws;
+            Window w;w.store=store;w.testTransport=[](){return new FixtureNetwork;};
+            w.show();wait();w.token->setText("synthetic.test.credential");w.submit->click();
+            until([&]{return ws.opens==1;});
+            ws.ready({{"user",w.session->me},{"session_id","private-session"}});
+            until([&]{return w.saveAction->isEnabled();});
+            CHECK(!w.findChild<QDialog*>("saveDialog"));
+            w.saveAction->trigger();wait();
+            auto dlg=w.findChild<QDialog*>("saveDialog");CHECK(dlg);
+            dlg->findChild<QComboBox*>("protection")->setCurrentIndex(1);
+            auto save=dlg->findChild<QPushButton*>("submit");
+            CHECK(!dlg->findChild<QLineEdit*>("passphrase")->isVisible());
+            save->click();until([&]{return !w.busy;});
+            CHECK(w.chat->live && store.entries().isEmpty() && keys.isEmpty() && save->isEnabled());
+            locked=false;save->click();until([&]{return !w.busy;});wait();
+            CHECK(keys.size()==1 && keys.constBegin().value().size()==32 && store.entries().size()==1);
+            w.logout();wait();
+        }
+        {
+            FixtureGateway ws;
+            Window w;w.store=store;w.testTransport=[](){return new FixtureNetwork;};
+            w.show();wait();capture(w,"keyring");
+            CHECK(!w.token->isVisible() && w.submit->isEnabled() && !w.session && ws.opens==0);
+            locked=true;w.submit->click();until([&]{return !w.busy;});
+            CHECK(!w.session && ws.opens==0 && w.note->text().contains("locked"));
+            locked=false;w.submit->click();until([&]{return ws.opens==1;});
+            ws.ready({{"user",w.session->me},{"session_id","private-session"}});
+            until([&]{return w.chat->live;});
+            w.logout();wait();
+            w.forget->click();wait();
+            auto dlg=w.findChild<QMessageBox*>("confirmForget");CHECK(dlg);
+            dlg->button(QMessageBox::Yes)->click();
+            until([&]{return !w.busy && w.choices->count()==1;});
+            CHECK(keys.isEmpty() && store.entries().isEmpty());
+        }
+        std::puts("PASS  Keyring UI unavailable, retry, save, unlock and forget");
+    }
+    static void run(){
+        const QString pass="synthetic local passphrase 360";
+        const auto raw="synthetic.test.credential";
+        const auto path=QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)+"/xiscord-bot/1.xcb";
+        CHECK(!QFileInfo::exists(path));
+        {
+            Window w;w.show();wait();
+            w.testTransport=[](){auto f=new FixtureNetwork;f->demo.me["bot"]=false;return f;};
+            w.remember->setChecked(true);w.token->setText(raw);w.submit->click();
+            until([&]{return !w.busy;});
+            CHECK(!w.chat && !w.session && !QFileInfo::exists(path) && !w.findChild<QDialog*>("saveDialog"));
+        }
+        {
+            FixtureGateway ws;
+            Window w;w.show();wait();
+            w.testTransport=[](){return new FixtureNetwork;};
+            w.remember->setChecked(true);w.token->setText(raw);w.submit->click();
+            until([&]{return ws.opens==1;});
+            CHECK(w.chat && !w.saveAction->isEnabled() && !QFileInfo::exists(path));
+            ws.ready({{"user",Obj{{"id","1"},{"bot",false}}},{"session_id","private-session"}});
+            until([&]{return w.session->authPaused();});
+            CHECK(!w.findChild<QDialog*>("saveDialog") && !w.saveAction->isEnabled() && !QFileInfo::exists(path));
+            w.logout();wait();
+        }
+        {
+            FixtureGateway ws;
+            Window w;w.show();wait();
+            w.testTransport=[](){return new FixtureNetwork;};
+            w.remember->setChecked(true);w.token->setText(raw);w.submit->click();
+            until([&]{return ws.opens==1;});
+            CHECK(!QFileInfo::exists(path));
+            ws.ready({{"user",w.session->me},{"session_id","private-session"}});
+            until([&]{return w.findChild<QDialog*>("saveDialog");});
+            auto dlg=w.findChild<QDialog*>("saveDialog");
+            CHECK(w.saveAction->isEnabled() && !QFileInfo::exists(path));wait();
+            auto first=dlg->findChild<QLineEdit*>("passphrase");
+            auto confirm=dlg->findChild<QLineEdit*>("confirmPassphrase");
+            auto save=dlg->findChild<QPushButton*>("submit");
+            CHECK(first && confirm && save && first->echoMode()==QLineEdit::Password && confirm->echoMode()==QLineEdit::Password);
+            capture(*dlg,"savebot");
+            first->setText("short");confirm->setText("short");save->click();
+            CHECK(!w.busy && !QFileInfo::exists(path));
+            first->setText(pass);confirm->setText("different");save->click();CHECK(!w.busy && confirm->text().isEmpty());
+            confirm->setText(pass);save->click();CHECK(w.busy && first->text().isEmpty() && confirm->text().isEmpty());
+            until([&]{return !w.busy;});wait();
+            QFile f(path);CHECK(f.open(QIODevice::ReadOnly));auto data=f.readAll();
+            CHECK(!data.contains(raw) && !data.contains(pass.toUtf8()) && !data.contains("pixel"));
+            CHECK(!w.findChild<QDialog*>("saveDialog"));
+            w.logout();wait();
+            CHECK(!w.session && !w.chat && w.choices->count()==2 && w.choices->currentData()=="1");
+            CHECK(w.token->text().isEmpty() && !w.remember->isVisible() && !w.submit->isEnabled());
+        }
+        {
+            FixtureGateway ws;
+            Window w;int attempts=0;
+            w.testTransport=[&]{++attempts;auto f=new FixtureNetwork;if(attempts==1)f->demo.me["id"]="2";return f;};
+            w.show();wait();capture(w,"unlock");
+            CHECK(!w.session && attempts==0 && ws.opens==0 && w.choices->currentData()=="1");
+            w.token->setText("wrong passphrase");w.submit->click();
+            until([&]{return !w.busy;});
+            CHECK(!w.session && !w.chat && attempts==0 && !w.token->text().size() && QFileInfo::exists(path));
+            w.token->setText(pass);w.submit->click();
+            until([&]{return !w.busy;});
+            CHECK(!w.session && !w.chat && attempts==1 && ws.opens==0 && w.note->text().contains("mismatch"));
+            w.token->setText(pass);w.submit->click();
+            until([&]{return ws.opens==1;});CHECK(attempts==2);
+            ws.ready({{"user",w.session->me},{"session_id","private-session"}});
+            until([&]{return w.chat->live && w.saveAction->isEnabled();});
+            CHECK(!w.findChild<QDialog*>("saveDialog") && w.chat->voice);
+            w.saveAction->trigger();wait();auto dialog=w.findChild<QDialog*>("saveDialog");
+            CHECK(dialog && dialog->findChild<QPushButton*>("submit")->text()=="Replace token");
+            dialog->reject();wait();w.logout();wait();
+            w.forget->click();wait();auto box=w.findChild<QMessageBox*>("confirmForget");
+            CHECK(box);box->button(QMessageBox::Cancel)->click();wait();
+            CHECK(QFileInfo::exists(path));
+            w.forget->click();wait();box=w.findChild<QMessageBox*>("confirmForget");
+            CHECK(box);box->button(QMessageBox::Yes)->click();
+            until([&]{return !w.busy && w.choices->count()==1;});
+            CHECK(!QFileInfo::exists(path) && !w.savedRow->isVisible() && w.remember->isVisible() && !w.remember->isChecked());
+        }
+        {
+            Window w;w.show();wait();
+            CHECK(w.choices->count()==1 && w.token->text().isEmpty() && !w.session);
+        }
+        std::puts("PASS  Verified-only saving, restart, wrong passphrase, identity match, unlock and forget");
+    }
+};
+struct VoiceCheck {
+    using P=VoiceController::Phase;
+    static void testLogin(){
+        Window login;
+        login.show();wait();
+        CHECK(login.windowTitle().contains("XisCord V3."));
+        CHECK(login.token->echoMode()==QLineEdit::Password);
+        CHECK(!login.findChild<QComboBox*>("accounts"));
+        CHECK(login.findChildren<QLineEdit*>().size()==1 && login.findChildren<QCheckBox*>().size()==2);
+        CHECK(!login.findChild<QCheckBox*>("messageContent")->isChecked());
+        CHECK(!login.findChild<QCheckBox*>("rememberBot")->isChecked());
+        CHECK(!login.findChild<QComboBox*>("savedBots")->isVisible());
+        auto submit=login.findChild<QPushButton*>("submit");
+        CHECK(submit->text()=="Log In" && !submit->isEnabled());
+        CHECK(login.findChild<QLabel*>("headline")->text()=="XisCord");
+        capture(login,"signin");
+        auto options=login.findChild<QToolButton*>("botOptions");CHECK(options && options->menu());
+        options->menu()->popup(login.mapToGlobal(QPoint(50,40)));wait();
+        CHECK(login.findChild<QCheckBox*>("messageContent")->isVisible());
+        login.findChild<QPushButton*>("openDiagnostics")->click();wait();
+        auto panel=login.findChild<QDialog*>("liveDiagnostics");
+        CHECK(panel && panel->isVisible());
+        panel->close();wait();
+        for(auto input:{"Bearer synthetic","Bot Bot token","two tokens","Bot abc\nxyz"}){
+            login.token->setText(input);submit->click();
+            CHECK(!login.session && !login.chat && login.token->text().isEmpty());
+        }
+    }
+    static void preview(){
+        FixtureGateway ws;
+        Window login;
+        login.show();wait();
+        login.token->setText("should-be-cleared");
+        login.findChild<QPushButton*>("preview")->click();wait(320);
+        auto chat=login.chat;
+        CHECK(chat && chat->session->demo && chat->session->verifiedBot().isEmpty() && login.token->text().isEmpty());
+        auto v=chat->voice;
+        CHECK(v && v->rooms.size()==3 && v->phase==P::Idle && !v->link && !v->worker);
+        CHECK(chat->channel=="80007" && !chat->rows.isEmpty() && ws.opens==0);
+        CHECK(!chat->session->nativeVoiceAvailable() && !chat->live && !chat->poll.isActive());
+        CHECK(!v->roomList->isEnabled());
+        capture(login,"preview");
+        v->chooseRoom(v->roomList->item(0));
+        CHECK(!v->requested && !v->worker && !v->enabled && ws.opens==0);
+        chat->findChild<QToolButton*>("searchChat")->click();wait();
+        CHECK(chat->findPanel->isVisible());
+        chat->findText->setText("a");wait();
+        chat->channels->setCurrentItem(chat->channelItems.value("80001"));wait();
+        CHECK(!chat->findPanel->isVisible() && chat->emptyPanel->isVisible());
+        chat->editor->setPlainText("Test message");
+        chat->sendButton->click();wait(140);
+        CHECK(!chat->rows.isEmpty() && !chat->emptyPanel->isVisible() && ws.opens==0);
+        auto cat=chat->channels->item(0);
+        CHECK(cat && cat->data(Qt::UserRole+7).isValid());
+        chat->collapseSection(cat);CHECK(chat->channels->item(2)->isHidden());
+        chat->collapseSection(cat);CHECK(!chat->channels->item(2)->isHidden());
+        chat->findChild<QPushButton*>("exitPreview")->click();wait();
+        CHECK(!login.session && !login.chat && login.token->isVisible() && ws.opens==0);
+        std::puts("PASS  V2 login and isolated offline preview, navigation and local send");
+    }
+    static void denied(){
+        for(int i=0;i<9;++i){
+            auto http=new FixtureNetwork;
+            Session session(nullptr,http);
+            switch(i){
+            case 0:http->demo.me.remove("bot");break;
+            case 1:http->demo.me["bot"]=false;break;
+            case 2:http->demo.me["bot"]="true";break;
+            case 3:http->demo.me["bot"]=1;break;
+            case 4:http->demo.me["id"]="0";break;
+            case 5:http->force=401;break;
+            case 6:http->gateway["url"]="wss://gateway.discord.gg.invalid";break;
+            case 7:http->gateway["session_start_limit"]=Obj{{"remaining",0}};break;
+            case 8:http->force=302;break;
+            }
+            bool finished=false;
+            session.login("synthetic.test.credential",[&](Response r){
+                CHECK(!r.ok() && !r.error.contains("synthetic"));finished=true;
+            });
+            FixtureGateway::until([&]{return finished;});
+            CHECK(session.verifiedBot().isEmpty() && !session.nativeVoiceAvailable() && session.me.isEmpty());
+            const int count=http->paths.size();
+            CHECK(count==((i==6||i==7)?2:1) && http->paths.first()=="/users/@me");
+            session.call("/users/@me/guilds?limit=200",[](Response r){CHECK(!r.ok());});
+            CHECK(http->paths.size()==count);
+        }
+    }
+    enum Scenario { Call, Rejected, Changed, Invalid, Personal, ChatDenied, Resume, IntentDenied, NoServers };
+    static void run(Scenario scenario){
+        FixtureGateway ws;
+        ws.calls=true;
+        QWidget window;
+        window.resize(980,620);
+        window.setObjectName("root");
+        auto http=new FixtureNetwork;
+        auto session=new Session(&window,http);
+        if(scenario==IntentDenied){session->messageContent=true;ws.intents=34433;}
+        http->noServers=scenario==NoServers;
+        bool login=false;
+        session->login(scenario==Call?" Bot synthetic.test.credential ":"synthetic.test.credential",[&](Response r){login=r.ok();});
+        FixtureGateway::until([&]{return login;});
+        CHECK(session->nativeVoiceAvailable() && session->sharedGateway() && session->me.value("bot").toBool());
+        CHECK(http->paths.size()==2 && http->paths.last()=="/gateway/bot");
+        session->call("/users/@me/channels",[](Response r){CHECK(!r.ok());});
+        session->call("/channels/20/call/ring",[](Response r){CHECK(!r.ok());},"POST");
+        session->call("/channels/20/call/stop-ringing",[](Response r){CHECK(!r.ok());},"POST");
+        session->call("/channels/20/messages",[](Response r){CHECK(!r.ok());},"POST",{{"content","synthetic.test.credential"}});
+        CHECK(http->paths.size()==2);
+        auto chat=new Chat(&window,session,[]{});
+        chat->desk.audio->setChecked(false);chat->desk.popups->setChecked(false);
+        box(&window)->addWidget(chat);window.show();wait(130);
+        auto v=chat->voice;
+        CHECK(v && !chat->live && chat->findChildren<QToolButton*>("voiceButton").size()==1);
+        CHECK(v->enabled && v->link && !v->online && !v->toggle->isEnabled());
+        CHECK(v->workerPath().endsWith("/xiscord-bot-audio"));
+        CHECK(ws.opens==1 && ws.states.isEmpty());
+        Obj ready{{"user",chat->me},{"session_id","private-session"},
+                  {"resume_gateway_url","wss://gateway-us-east1-b.discord.gg/"}};
+        if(scenario==Changed)ready["auth_token"]="private-replacement";
+        if(scenario==Invalid)ready["user"]=Obj{{"id","555"},{"bot",true}};
+        if(scenario==Personal)ready["user"]=Obj{{"id","1"},{"bot",false}};
+        if(scenario==Rejected)ready["resume_gateway_url"]="wss://gateway.discord.gg.example.invalid";
+        ws.ready(ready);
+        if(scenario==Changed || scenario==Invalid || scenario==Personal){
+            FixtureGateway::until([&]{return v->refused;});
+            CHECK(!chat->live && !v->link && !v->enabled && ws.opens==1);
+            CHECK(session->authPaused() && !chat->background.isActive() && !session->canCheckLogin());
+            return;
+        }
+        FixtureGateway::until([&]{return v->online && chat->live;});
+        CHECK(!chat->background.isActive() && ws.identifies==1);
+        CHECK(!chat->servers.contains("dm") && !http->paths.contains("/users/@me/channels"));
+        if(scenario==NoServers){
+            CHECK(chat->servers.isEmpty() && chat->channel.isEmpty() && chat->notice->text().contains("Install this bot"));
+            return;
+        }
+        CHECK(chat->server=="10" && chat->channel=="80001" && v->rooms.size()==3);
+        if(scenario==Rejected || scenario==IntentDenied){
+            const auto code=scenario==Rejected?4003:4014;
+            soup_websocket_connection_close(ws.peer,code,nullptr);
+            FixtureGateway::until([&]{return v->refused;});
+            CHECK(!v->link && !v->isEnabled() && !v->worker && !chat->live);
+            wait();CHECK(chat->background.isActive() && !v->button->isEnabled() && !v->roomList->isEnabled());
+            CHECK(chat->notice->text().contains(QString::number(code)));
+            v->button->click();v->startShared();wait();
+            CHECK(ws.opens==1 && ws.identifies==1 && ws.states.isEmpty());
+            return;
+        }
+        if(scenario==Resume){
+            ws.send({{"op",0},{"t","GUILD_CREATE"},{"s",37},{"d",Obj{}}});
+            ws.send({{"op",7},{"d",QJsonValue::Null}});
+            FixtureGateway::until([&]{return !chat->live;});
+            CHECK(!v->online && chat->background.isActive());
+            g_object_unref(ws.peer);ws.peer=nullptr;ws.opened=false;
+            ws.resumeSeq=37;ws.host="gateway-us-east1-b.discord.gg";
+            for(int i=0;i<210 && !ws.opened;++i)wait(50);
+            CHECK(ws.opens==2 && ws.opened);
+            ws.send({{"op",10},{"d",Obj{{"heartbeat_interval",41000}}}});
+            FixtureGateway::until([&]{return ws.resumes==1;});
+            ws.send({{"op",0},{"t","RESUMED"},{"s",38},{"d",Obj{}}});
+            FixtureGateway::until([&]{return v->online && chat->live;});
+            CHECK(ws.identifies==1 && ws.states.isEmpty() && !chat->background.isActive());
+            ws.send({{"op",9},{"d",false}});
+            FixtureGateway::until([&]{return v->refused;});
+            CHECK(!v->link && !chat->live && !v->enabled);
+            return;
+        }
+        if(scenario==ChatDenied){
+            http->force=401;chat->refresh();
+            FixtureGateway::until([&]{return session->authPaused();});
+            CHECK(!v->link && !v->enabled && !chat->live && !chat->background.isActive());
+            CHECK(!chat->poll.isActive() && chat->editor->isReadOnly());
+            http->force=0;http->demo.me["bot"]=false;
+            chat->manualRefresh();wait();
+            CHECK(session->authPaused() && !session->canCheckLogin());
+            return;
+        }
+        auto dispatch=[&](int seq,QString kind,Obj payload){
+            ws.send({{"op",0},{"t",kind},{"s",seq},{"d",payload}});
+        };
+        dispatch(2,"CALL_CREATE",{{"channel_id","20"},{"ringing",Array{"1"}}});wait();
+        CHECK(v->phase==P::Idle && v->roomList->count()==3 && ws.states.isEmpty());
+        CHECK(v->roomList->parentWidget()==chat->middle);
+        CHECK(v->roomList->y()>chat->channels->y() && v->roomList->isVisible());
+        v->button->click();wait();CHECK(!v->roomList->isVisible());
+        v->button->click();wait();CHECK(v->roomList->isVisible());
+        v->snapshot({{"id","10"},{"voice_states",Array{
+            Obj{{"channel_id","99"},{"user_id","31"},{"member",Obj{{"nick","Iris"}}}}
+        }}});
+        chat->editor->setPlainText("unsent draft");
+        auto clickRoom=[&](QString cid){
+            wait();
+            QListWidgetItem *row=nullptr;
+            for(int n=0;n<v->roomList->count();++n){
+                auto item=v->roomList->item(n);
+                if(item->data(Qt::UserRole).toString()==cid && item->data(Qt::UserRole+2).toString().isEmpty()){row=item;break;}
+            }
+            CHECK(row && v->roomList->isEnabled());
+            v->roomList->scrollToItem(row);wait(10);
+            auto area=v->roomList->viewport();const auto point=v->roomList->visualItemRect(row).center();
+            CHECK(area->rect().contains(point));
+            QMouseEvent press(QEvent::MouseButtonPress,point,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+            QApplication::sendEvent(area,&press);
+            QMouseEvent release(QEvent::MouseButtonRelease,point,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+            QApplication::sendEvent(area,&release);wait(20);
+        };
+        auto join=[&]{clickRoom("99");};
+        join();
+        FixtureGateway::until([&]{return ws.states.size()==1;});
+        auto request=ws.states.first();
+        CHECK(request["channel_id"]=="99" && request["guild_id"]=="10" && !request["self_mute"].toBool());
+        CHECK(v->phase==P::Joining && !v->muted && !v->worker);
+        CHECK(v->audioMode()=="muted\n" && v->mic->isEnabled() && v->mic->accessibleName()=="Mute");
+        // Give the UI synthetic worker events. The Rust test covers the actual encrypted transport.
+        for(auto line:{"endpoint-normalized","endpoint-ok","resolved","voice-ws","voice-hello"})
+            v->receiveWorker(line);
+        v->receiveWorker("transport");wait();
+        CHECK(v->phase==P::Waiting && !v->muted && v->audioMode()=="muted\n");
+        capture(window,"waiting");
+        v->receiveWorker("ready");wait();
+        CHECK(v->phase==P::Active && !v->muted && v->audioMode()=="talk\n");
+        CHECK(v->mic->accessibleName()=="Mute" && v->labelSub->text().contains("Mic on"));
+        CHECK(chat->editor->toPlainText()=="unsent draft" && chat->channel=="80001");
+        CHECK(v->members.value("31")=="Iris");
+        v->receiveWorker("speaking 31");v->receiveWorker("ping 21");wait();
+        CHECK(v->strip->isVisible() && v->strip->parentWidget()==chat->middle);
+        CHECK(v->labelTop->text()=="Voice connected" && v->roomList->count()==5);
+        capture(window,"voice");
+        // Browsing text while connected must preserve the call and drafts.
+        window.resize(1120,752);
+        chat->channels->setCurrentItem(chat->channelItems.value("80007"));
+        FixtureGateway::until([&]{return chat->channel=="80007" && !chat->rows.isEmpty();});
+        wait(120);
+        CHECK(v->phase==P::Active && v->target.channel=="99" && ws.states.size()==1);
+        v->receiveWorker("speaking 31");wait();
+        capture(window,"review");
+        chat->channels->setCurrentItem(chat->channelItems.value("80001"));wait(90);
+        CHECK(chat->editor->toPlainText()=="unsent draft");
+        window.resize(980,620);
+        chat->setCompact(true,false);window.resize(760,530);wait(100);capture(window,"compact");
+        CHECK(v->labelTop->text()=="Connected" && !v->elapsed->isVisible() && v->labelSub->text()=="Mic on");
+        window.resize(535,440);wait(100);
+        CHECK(chat->hiddenSide && v->strip->isVisible() && !chat->middle->isVisible());
+        capture(window,"folded");
+        chat->sidebarToggle->click();wait(50);
+        CHECK(!chat->hiddenSide && v->strip->isVisible() && v->strip->parentWidget()==chat->middle);
+        chat->setCompact(false,false);window.resize(980,620);wait(100);
+        chat->editor->clear();
+        v->receiveWorker("first-rx");v->receiveWorker("first-tx");
+        v->receiveWorker("securing");v->receiveWorker("group-reset");
+        CHECK(v->phase==P::Waiting && v->audioMode()=="muted\n");
+        v->receiveWorker("group-restored");v->receiveWorker("ready");
+        CHECK(v->audioMode()=="talk\n");
+        v->mic->click();
+        FixtureGateway::until([&]{return ws.states.size()==2;});
+        CHECK(v->muted && ws.states.last()["self_mute"].toBool());
+        v->receiveWorker("securing");v->receiveWorker("group-retry");v->receiveWorker("ready");
+        CHECK(v->muted && v->audioMode()=="muted\n");
+        auto row=http->demo.request(route(chat->channel),"POST",{{"content","private server message"}},{}).data.toObject();
+        row["guild_id"]="10";dispatch(3,"MESSAGE_CREATE",row);
+        FixtureGateway::until([&]{return !chat->rows.isEmpty() && id(chat->rows.last())==id(row);});
+        CHECK(ws.opens==1 && ws.identifies==1 && chat->live && !chat->poll.isActive());
+        diagnostics::show(chat);wait();
+        auto panel=chat->findChild<QDialog*>("liveDiagnostics");
+        CHECK(panel && panel->isVisible());
+        auto trace=panel->findChild<QPlainTextEdit*>("liveTrace");
+        CHECK(trace && trace->isReadOnly() && trace->toPlainText().contains("voice-first-rx"));
+        CHECK(!trace->toPlainText().contains("synthetic") && !trace->toPlainText().contains("private"));
+        capture(*panel,"trace");panel->close();wait();
+        v->hangup->click();
+        FixtureGateway::until([&]{return ws.states.size()==3;});
+        CHECK(ws.states.last().value("channel_id").isNull() && ws.states.last().value("guild_id")=="10");
+        auto confirm=[&](int seq){
+            dispatch(seq,"VOICE_STATE_UPDATE",{{"guild_id","10"},{"channel_id",QJsonValue::Null},{"user_id","1"}});
+            FixtureGateway::until([&]{return v->awaitingLeave.isEmpty();});
+        };
+        confirm(4);
+        CHECK(v->phase==P::Idle && v->online);
+        join();
+        FixtureGateway::until([&]{return ws.states.size()==4;});
+        // A wrong guild or another user must never complete our allocation.
+        dispatch(5,"VOICE_SERVER_UPDATE",{{"guild_id","11"},{"endpoint","127.0.0.1:33456"},{"token","private-ticket"}});
+        dispatch(6,"VOICE_STATE_UPDATE",{{"guild_id","10"},{"channel_id","99"},{"user_id","2"},{"session_id","private-voice"}});
+        wait();CHECK(!v->worker && v->ticket.isEmpty() && v->sessionId.isEmpty());
+        dispatch(7,"VOICE_SERVER_UPDATE",{{"guild_id","10"},{"endpoint","127.0.0.1:33456"},{"token","private-ticket"}});
+        FixtureGateway::until([&]{return !v->ticket.isEmpty();});
+        CHECK(!v->worker);
+        dispatch(8,"VOICE_STATE_UPDATE",{{"guild_id","10"},{"channel_id","99"},{"user_id","1"},{"session_id","private-voice"}});
+        FixtureGateway::until([&]{return v->phase==P::Failed && ws.states.size()==5;});
+        CHECK(v->detail.contains("Unrecognised") && !v->worker && v->ticket.isEmpty());
+        confirm(9);
+        // Match the reported order. Our own state comes first, then a
+        // malformed allocation. Only a fixed reason may reach diagnostics.
+        join();
+        FixtureGateway::until([&]{return ws.states.size()==6;});
+        dispatch(10,"VOICE_STATE_UPDATE",{{"guild_id","10"},{"channel_id","99"},{"user_id","1"},{"session_id","private-session"}});
+        FixtureGateway::until([&]{return !v->sessionId.isEmpty();});
+        CHECK(!v->worker);
+        dispatch(11,"VOICE_SERVER_UPDATE",{{"guild_id","10"},{"endpoint","wss://synthetic.discord.media:65536/"},{"token","private-ticket"}});
+        FixtureGateway::until([&]{return v->phase==P::Failed && ws.states.size()==7;});
+        CHECK(v->detail.contains("port") && !v->worker && v->ticket.isEmpty() && v->endpoint.isEmpty());
+        confirm(12);
+        // Mute while waiting in an otherwise empty room.
+        join();
+        FixtureGateway::until([&]{return ws.states.size()==8;});
+        CHECK(!ws.states.last()["self_mute"].toBool());
+        v->receiveWorker("transport");v->mic->click();
+        FixtureGateway::until([&]{return ws.states.size()==9;});
+        v->receiveWorker("ready");
+        CHECK(v->muted && v->audioMode()=="muted\n" && ws.states.last()["self_mute"].toBool());
+        v->hangup->click();
+        FixtureGateway::until([&]{return ws.states.size()==10;});
+        confirm(13);
+        // The optional session preference and push-to-talk override manual join.
+        v->showOptions();wait();
+        auto joinMuted=v->optionsPanel->findChild<QCheckBox*>("voiceJoinMuted");
+        CHECK(joinMuted && !joinMuted->isChecked() && !v->push);
+        capture(*v->optionsPanel,"voice-settings");
+        joinMuted->click();v->optionsPanel->close();wait();
+        join();
+        FixtureGateway::until([&]{return ws.states.size()==11;});
+        v->receiveWorker("ready");
+        CHECK(v->muted && ws.states.last()["self_mute"].toBool() && v->audioMode()=="muted\n");
+        v->hangup->click();
+        FixtureGateway::until([&]{return ws.states.size()==12;});
+        confirm(14);
+        v->showOptions();wait();
+        joinMuted=v->optionsPanel->findChild<QCheckBox*>("voiceJoinMuted");
+        CHECK(joinMuted && joinMuted->isChecked());
+        joinMuted->click();v->pushBox->click();
+        CHECK(!joinMuted->isEnabled() && v->push && !v->joinMuted);
+        v->optionsPanel->close();wait();
+        join();
+        FixtureGateway::until([&]{return ws.states.size()==13;});
+        v->receiveWorker("ready");
+        CHECK(v->muted && ws.states.last()["self_mute"].toBool() && v->audioMode()=="muted\n");
+        v->hangup->click();
+        FixtureGateway::until([&]{return ws.states.size()==14;});
+        confirm(15);
+        v->showOptions();wait();v->pushBox->click();v->optionsPanel->close();wait();
+        join();
+        FixtureGateway::until([&]{return ws.states.size()==15;});
+        CHECK(!ws.states.last()["self_mute"].toBool());
+        dispatch(16,"VOICE_STATE_UPDATE",{{"guild_id","10"},{"channel_id","99"},{"user_id","1"},{"session_id","private-session"},{"mute",true}});
+        FixtureGateway::until([&]{return v->blocked;});
+        v->receiveWorker("ready");
+        CHECK(v->muted && v->audioMode()=="muted\n" && !v->mic->isEnabled());
+        v->networkDrop();
+        FixtureGateway::until([&]{return ws.states.size()==16;});
+        confirm(17);
+        CHECK(v->phase==P::Reconnecting);
+        v->timeout();
+        FixtureGateway::until([&]{return ws.states.size()==17;});
+        CHECK(ws.states.last()["self_mute"].toBool());
+        v->receiveWorker("ready");
+        CHECK(v->muted && v->audioMode()=="muted\n");
+        v->hangup->click();
+        FixtureGateway::until([&]{return ws.states.size()==18;});
+        confirm(18);
+        join();
+        FixtureGateway::until([&]{return ws.states.size()==19;});
+        v->receiveWorker("transport");v->receiveWorker("ready");v->mic->click();
+        FixtureGateway::until([&]{return ws.states.size()==20;});
+        clickRoom("98");
+        FixtureGateway::until([&]{return ws.states.size()==21;});
+        CHECK(ws.states.last()["channel_id"].isNull() && !v->awaitingLeave.isEmpty());
+        confirm(19);
+        FixtureGateway::until([&]{return ws.states.size()==22;});
+        CHECK(ws.states.last()["channel_id"]=="98" && ws.states.last()["self_mute"].toBool());
+        v->hangup->click();FixtureGateway::until([&]{return ws.states.size()==23;});confirm(20);
+        dispatch(21,"CHANNEL_UPDATE",{{"id","98"},{"guild_id","10"},{"name","Updated"},{"type",2}});
+        wait(60);CHECK(v->roomList->item(0)->text()=="Updated");
+        dispatch(22,"CHANNEL_DELETE",{{"id","98"},{"guild_id","10"}});
+        wait(60);CHECK(v->roomList->count()==2);
+        CHECK(chat->live && ws.opens==1 && ws.identifies==1);
+        v->shutDown();
+    }
+};
+static QByteArray readTrace(FILE *f){
+    CHECK(std::ftell(f)>0 && std::ftell(f)<65536);
+    std::rewind(f);
+    char buf[65536];
+    return QByteArray(buf,int(std::fread(buf,1,sizeof(buf),f)));
+}
+int main(int argc,char **argv){
+    QTemporaryDir home;
+    CHECK(home.isValid());
+    for(auto key:{"XDG_DATA_HOME","XDG_CONFIG_HOME","XDG_CACHE_HOME"})qputenv(key,home.path().toUtf8());
+    qputenv("PULSE_SERVER","unix:"+home.path().toUtf8()+"/no-audio");
+    QApplication app(argc,argv);
+    app.setQuitOnLastWindowClosed(false);configure(app);
+    app.setApplicationVersion(xiscordVersion);
+    VoiceCheck::testLogin();VoiceCheck::preview();
+    auto stream=std::tmpfile(),duplicate=std::tmpfile();
+    CHECK(stream && duplicate);
+    diagnostics::start(stream,duplicate,true);
+    diagnostics::event(diagnostics::Event::SharedGateway);
+    StoreCheck::run();StoreCheck::keyring();
+    VoiceCheck::denied();
+    for(auto scenario:{VoiceCheck::Call,VoiceCheck::Rejected,VoiceCheck::ChatDenied,VoiceCheck::Personal,VoiceCheck::IntentDenied,VoiceCheck::NoServers,
+                       VoiceCheck::Changed,VoiceCheck::Invalid,VoiceCheck::Resume}){
+        VoiceCheck::run(scenario);wait();
+    }
+    diagnostics::start(nullptr);
+    auto data=readTrace(stream);CHECK(data==readTrace(duplicate));
+    std::fclose(stream);std::fclose(duplicate);
+    for(auto label:{"voice-group-reset","voice-group-retry","voice-group-restored","voice-securing",
+                    "voice-endpoint-normalized","voice-endpoint-ok","voice-resolved","voice-websocket",
+                    "voice-endpoint-port","shared-gateway","gateway-ready","chat-live","voice-joining","voice-left","voice-first-rx",
+                    "voice-first-tx","gateway-closed close=4014","voice-endpoint-domain","gateway-closed close=4003",
+                    "gateway-invalid-resume-host","gateway-account-mismatch","gateway-login-changed","gateway-resumed",
+                    "gateway-invalid-session","gateway-stopped","chat-paused","gateway-handshake http=200","voice-ready"})
+        CHECK(data.contains(label));
+    for(auto secret:{"synthetic","private","Nora","discord","Authorization","33445566778899","127.0.0.1","ticket","repair","/"})
+        CHECK(!data.contains(secret));
+    CHECK(data.count(" gateway-identify")==14 && data.count(" gateway-opening")==15 && data.count(" gateway-retry")==1);
+    if(qEnvironmentVariableIsSet("XC_FIXTURE_TRACE"))std::fwrite(data.constData(),1,data.size(),stdout);
+    QThreadPool::globalInstance()->waitForDone();
+    std::printf("PASS  %d bot checks with local fixtures. No external account.\n",checks);
+}

@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Isolated per-call process. Only an ephemeral allocation and local controls
+//! cross stdin. Stdout carries statuses, numeric IDs and levels, never samples.
+mod audio;
+mod endpoint;
+mod group;
+mod media;
+mod wire;
+
+use serde_json::Value;
+use std::{
+    collections::HashMap,
+    io::{self, BufRead, Read},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
+        Arc, Mutex,
+    },
+    thread,
+};
+use zeroize::Zeroize;
+type Result<T> = std::result::Result<T, &'static str>;
+const MUTED: u8 = 1;
+const DEAF: u8 = 2;
+const STOP: u8 = 4;
+const HOLD: u8 = 8;
+
+fn boot_ms() -> u64 {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut t) };
+    t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000
+}
+#[derive(Default)]
+struct Changes {
+    routes: Option<(String, String)>,
+    volumes: HashMap<u64, u16>,
+}
+#[derive(Default)]
+struct Controls {
+    mode: AtomicU8,
+    hold_until: AtomicU64,
+    dirty: AtomicBool,
+    pending: Mutex<Changes>,
+}
+impl Controls {
+    fn new() -> Self {
+        Self {
+            mode: AtomicU8::new(MUTED),
+            ..Self::default()
+        }
+    }
+    fn current(&self) -> u8 {
+        let mode = self.mode.load(Ordering::SeqCst);
+        if mode != HOLD {
+            return mode;
+        }
+        if boot_ms() < self.hold_until.load(Ordering::SeqCst) {
+            0
+        } else {
+            MUTED
+        }
+    }
+    fn command(&self, cmd: &str) -> bool {
+        let mode = match cmd {
+            "muted" => MUTED,
+            "talk" => 0,
+            "hold" => {
+                self.hold_until.store(boot_ms() + 800, Ordering::SeqCst);
+                HOLD
+            }
+            "deaf" => MUTED | DEAF,
+            _ => {
+                let Ok(v) = serde_json::from_str::<Value>(cmd) else {
+                    return false;
+                };
+                let mut next = self.pending.lock().unwrap();
+                if let (Some(input), Some(output)) = (v["input"].as_str(), v["output"].as_str()) {
+                    if !audio::valid_name(input) || !audio::valid_name(output) {
+                        return false;
+                    }
+                    self.mode.fetch_or(MUTED, Ordering::SeqCst);
+                    next.routes = Some((input.into(), output.into()));
+                } else if let (Some(id), Some(level)) = (
+                    v["user"].as_str().and_then(|s| s.parse::<u64>().ok()),
+                    v["volume"].as_u64(),
+                ) {
+                    if id == 0 || level > 200 {
+                        return false;
+                    }
+                    if next.volumes.len() < 512 || next.volumes.contains_key(&id) {
+                        next.volumes.insert(id, level as u16);
+                    }
+                } else {
+                    return false;
+                }
+                self.dirty.store(true, Ordering::Release);
+                return true;
+            }
+        };
+        self.mode.store(mode, Ordering::SeqCst);
+        true
+    }
+    fn take(&self) -> Option<Changes> {
+        if !self.dirty.swap(false, Ordering::AcqRel) {
+            return None;
+        }
+        Some(std::mem::take(&mut *self.pending.lock().unwrap()))
+    }
+}
+fn line() -> Option<String> {
+    let mut s = String::new();
+    io::stdin().lock().take(16384).read_line(&mut s).ok()?;
+    if !s.ends_with('\n') {
+        return None;
+    }
+    s.pop();
+    Some(s)
+}
+fn run() -> Result<()> {
+    let mut first = line().ok_or("setup")?;
+    let request: Value = serde_json::from_str(&first).map_err(|_| "setup")?;
+    first.zeroize();
+    if std::env::args().nth(1).as_deref() == Some("--mic-test") {
+        return audio::meter(request["input"].as_str().ok_or("input")?);
+    }
+    let control = Arc::new(Controls::new());
+    let flag = control.clone();
+    thread::spawn(move || {
+        while let Some(cmd) = line() {
+            if !flag.command(&cmd) {
+                break;
+            }
+        }
+        flag.mode.store(STOP | MUTED | DEAF, Ordering::SeqCst);
+    });
+    wire::call(request, control)
+}
+fn main() {
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0);
+    }
+    if std::env::args().nth(1).as_deref() == Some("--check") {
+        if !endpoint::self_check() {
+            std::process::exit(1);
+        }
+        if cfg!(feature = "microcord") {
+            println!("microcord-worker");
+        } else {
+            println!("xiscord-3-guild-audio");
+        }
+        return;
+    }
+    std::env::set_var("RAYON_NUM_THREADS", "2");
+    std::panic::set_hook(Box::new(|_| {}));
+    if let Err(reason) = run() {
+        println!("failed {reason}");
+        std::process::exit(1)
+    }
+}
+#[cfg(test)]
+mod tests;

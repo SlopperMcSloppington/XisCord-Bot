@@ -1,0 +1,25 @@
+# Building XisCord-Bot
+
+Use a recent Rust toolchain, a C++17 compiler and Qt 5.15. On Void Linux x86_64 with glibc, install the build dependencies and run these commands in the source directory.
+
+```sh
+sudo xbps-install -S base-devel pkg-config qt5-devel qt5-svg qt5-imageformats openssl-devel libsecret-devel glib-devel glib-networking libsoup3-devel pulseaudio-devel opus-devel rust cargo
+make -j3 RELEASE=1
+./build/bot/start-bot --check
+./build/bot/start-bot
+```
+
+Keep the contents of `build/bot/` together. Cargo uses the checked-in lockfile and may need access to the registry. The portable archive also includes the Linux build dependencies as crate source archives in `source/crates.tar`.
+
+Use the [setup guide](packaging/START-HERE.txt) for permissions, audio devices, encrypted tokens and diagnostics.
+
+## Tests
+
+```sh
+make -j3 RELEASE=1 test
+make RELEASE=1 check-audio
+```
+
+The Qt tests use local HTTP replies, a WebSocket fixture and simulated voice events. They check bot identity, saved tokens, offline preview, chat, channel switching, microphone controls and reconnects. The storage tests also cover incorrect passphrases, damaged records and keyring failures.
+
+The Rust tests exercise encrypted voice locally. The additional audio test needs PulseAudio and pactl. It routes a tone through a private virtual device to test two-way audio, mute, push-to-talk and rejoining. No test needs a Discord account.
