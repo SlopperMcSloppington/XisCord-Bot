@@ -176,7 +176,7 @@ jobs:
           spki-0.7.3.crate
           subtle-2.6.1.crate
           syn-2.0.119.crate
-          syn-3.0.20.crate
+          syn-3.0.10.crate
           thiserror-2.0.24.crate
           thiserror-impl-2.0.24.crate
           tls_codec-0.4.2.crate
