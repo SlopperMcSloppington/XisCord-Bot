@@ -116,6 +116,7 @@ void Chat::paintChannel(QListWidgetItem *item) {
 void Chat::catchUpBackground(QString sid,QString cid,QString after,QString target) {
     // Read one page per turn, giving other conversations a chance to run.
     session->call(route(cid)+"?limit=50&after="+after,[=](Response r){
+        if(r.denied() && channel!=cid)discardPage(cid);
         if(live) return;
         if(channel!=cid && r.ok() && r.data.isArray()) {
             auto page=r.data.toArray();
@@ -126,8 +127,7 @@ void Chat::catchUpBackground(QString sid,QString cid,QString after,QString targe
                 activity.continue_check(cid.toStdString());
             else if(batch.isEmpty() || earlier(id(batch.last()),target))
                 activity.defer_check(cid.toStdString());
-        } else if(channel!=cid && r.denied()) discardPage(cid);
-        else if(channel!=cid) activity.defer_check(cid.toStdString());
+        } else if(channel!=cid && !r.denied()) activity.defer_check(cid.toStdString());
         if(!session->authPaused())background.start(qMax(activity.queued()?2000:8000,session->delay()));
     });
 }

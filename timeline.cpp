@@ -17,9 +17,15 @@ void Chat::denyHistory(QString error) {
 }
 void Chat::readHistory(QString path,Done done,bool retried) {
     const int key=epoch;
+    const auto requested=channel;
     const auto version=historyVersion;
     session->call(path,[=](Response r){
-        if(key!=epoch)return;
+        if(key!=epoch){
+            // A navigation may have cached the previous channel while
+            // its permission check was still in flight.
+            if(r.denied() && channel!=requested)discardPage(requested);
+            return;
+        }
         if(r.denied()){denyHistory(r.error);return;}
         if(r.ok() && version!=historyVersion){
             // A newer Gateway edit or deletion won the race. Never render

@@ -299,6 +299,16 @@ struct VoiceCheck {
         bool late=false;
         chat->readHistory(route(cid)+"?limit=50",[&](Response){late=true;});
         chat->denyHistory("Access changed.");wait();CHECK(!late && chat->rows.isEmpty());
+        // A denial for the previous channel purges its cached page without
+        // blanking whichever channel the user is now viewing.
+        http->force=403;
+        chat->readHistory(route(cid)+"?limit=50",[&](Response){late=true;});
+        http->force=0;
+        chat->leaveChannel();
+        chat->pages.insert(cid,CachedPage{{original},"101",false,0,0});chat->pageOrder<<cid;
+        chat->channel="88";chat->render({quote});
+        FixtureGateway::until([&]{return !chat->pages.contains(cid);});
+        CHECK(!late && chat->rows.size()==1 && !chat->activity.poll.denied);
     }
     enum Scenario { Call, Rejected, Changed, Invalid, Personal, ChatDenied, Resume, IntentDenied, NoServers };
     static void run(Scenario scenario){
@@ -321,6 +331,7 @@ struct VoiceCheck {
         session->call("/channels/20/call/stop-ringing",[](Response r){CHECK(!r.ok());},"POST");
         session->call("/channels/20/messages",[](Response r){CHECK(!r.ok());},"POST",{{"content","synthetic.test.credential"}});
         CHECK(http->paths.size()==2);
+        if(scenario==Resume)botOptions().setValue("voiceOptions/1/push",true);
         auto chat=new Chat(&window,session,[]{});
         chat->desk.audio->setChecked(false);chat->desk.popups->setChecked(false);
         box(&window)->addWidget(chat);window.show();wait(130);
@@ -374,6 +385,8 @@ struct VoiceCheck {
             return;
         }
         if(scenario==Resume){
+            CHECK(v->push && !v->joinMuted);
+            botOptions().remove("voiceOptions/1/push");
             ws.send({{"op",0},{"t","GUILD_CREATE"},{"s",37},{"d",Obj{}}});
             ws.send({{"op",7},{"d",QJsonValue::Null}});
             FixtureGateway::until([&]{return !chat->live;});
@@ -648,9 +661,11 @@ static QByteArray readTrace(FILE *f){
     return QByteArray(buf,int(std::fread(buf,1,sizeof(buf),f)));
 }
 int main(int argc,char **argv){
+    std::setvbuf(stdout,nullptr,_IOLBF,0);
     QTemporaryDir home;
     CHECK(home.isValid());
-    for(auto key:{"XDG_DATA_HOME","XDG_CONFIG_HOME","XDG_CACHE_HOME","XDG_STATE_HOME"})qputenv(key,home.path().toUtf8());
+    for(auto key:{"XDG_DATA_HOME","XDG_CONFIG_HOME","XDG_CACHE_HOME"})qputenv(key,home.path().toUtf8());
+    qputenv("XDG_STATE_HOME",home.path().toUtf8()+"/state");
     const auto originalScale=qgetenv("QT_SCALE_FACTOR");
     qunsetenv("QT_SCALE_FACTOR");
     botOptions().setValue("uiScale",125);applyInterfaceScale();
@@ -660,6 +675,12 @@ int main(int argc,char **argv){
     if(originalScale.isNull())qunsetenv("QT_SCALE_FACTOR");else qputenv("QT_SCALE_FACTOR",originalScale);
     qputenv("PULSE_SERVER","unix:"+home.path().toUtf8()+"/no-audio");
     QApplication app(argc,argv);
+    QTimer::singleShot(60000,&app,[]{
+        auto dialog=QApplication::activeModalWidget();
+        std::fprintf(stderr,"Timeout after %d checks. Active dialog: %s\n",checks,
+                     dialog?qPrintable(dialog->windowTitle()):"none");
+        std::abort();
+    });
     app.setQuitOnLastWindowClosed(false);configure(app);
     app.setApplicationVersion(xiscordVersion);
     VoiceCheck::testLogin();VoiceCheck::preview();
@@ -671,6 +692,7 @@ int main(int argc,char **argv){
     VoiceCheck::denied();
     for(auto scenario:{VoiceCheck::Call,VoiceCheck::Rejected,VoiceCheck::ChatDenied,VoiceCheck::Personal,VoiceCheck::IntentDenied,VoiceCheck::NoServers,
                        VoiceCheck::Changed,VoiceCheck::Invalid,VoiceCheck::Resume}){
+        std::printf("Running bot scenario %d\n",int(scenario));
         VoiceCheck::run(scenario);wait();
     }
     diagnostics::start(nullptr);
