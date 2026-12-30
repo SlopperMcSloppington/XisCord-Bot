@@ -12,7 +12,7 @@ void Chat::resetView() {
     heights.clear();reveals.clear();shownFiles.clear();
     divider.clear();highlighted.clear();
     findPanel->hide();findText->clear();
-    matches.clear();matchPosition=-1;
+    searchLines.clear();matches.clear();matchPosition=-1;
 }
 bool Chat::grouped(const Rows &list,int i) const {
     if(i<1 || i>=list.size()) return false;
@@ -125,6 +125,7 @@ MessageRow *Chat::reuseRow(const Obj &m,bool grouped) {
     return nullptr;
 }
 void Chat::materialize(Rows next,bool preserve,QString target,std::optional<int> targetOffset) {
+    if(rows.constData()!=next.constData())searchLines.clear();
     // Keep measured heights for the scroll track, but only build widgets in
     // a buffered range. Preserve an on-screen message across layout changes.
     const int top=bar()->value(),h=qMax(160,thread->viewport()->height());

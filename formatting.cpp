@@ -4,7 +4,13 @@
 // Convert only display strings. In particular, never rewrite the source used
 // by Edit, Copy text, outgoing messages, link targets or spoiler callbacks.
 static QString unicodeLabels(const QString &s) {
-    if(std::none_of(s.cbegin(),s.cend(),[](QChar c){return c.unicode()>=0xa9;}))return s;
+    // Skip the UTF-32 round trip for ordinary multilingual text. Keycaps
+    // always include U+20E3 or U+FE0F, even when they start with ASCII.
+    if(std::none_of(s.cbegin(),s.cend(),[](QChar ch){
+        const auto c=ch.unicode();
+        return (c>=0x2000 && c<=0x32ff) || ch.isHighSurrogate() ||
+               c==0xfe0f || c==0xa9 || c==0xae;
+    }))return s;
     return QString::fromStdU32String(xc::emoji_labels(s.toStdU32String()));
 }
 QString emojiLabels(QString s) {

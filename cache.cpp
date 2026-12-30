@@ -99,7 +99,7 @@ bool Chat::restorePage() {
     return true;
 }
 void Chat::updateBudget() {
-    if(media->conserving || lowMemory) {clearPages();dropSpares();}
+    if(media->conserving || lowMemory) {searchLines.clear();clearPages();dropSpares();}
     if(rows.size()<=rowLimit()) return;
     auto ids=visibleIds();
     auto limit=rowLimit();

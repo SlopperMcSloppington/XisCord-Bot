@@ -291,6 +291,7 @@ void VoiceController::join(bool manual,bool keepMuted){
         }
     }
     serverDeaf=blocked=false;
+    refreshPeople();
     diagnostics::event(diagnostics::Event::VoiceJoining);
     phase=Phase::Joining;
     watchRoutes();

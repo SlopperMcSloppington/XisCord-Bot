@@ -191,14 +191,17 @@ void VoiceController::stopTest(){
     if(optionsPanel){level->setValue(0);testMic->setText("Test mic");fillDevices();}
 }
 
-void VoiceController::member(QString uid,QString name){
-    if(!validId(uid))return;
+bool VoiceController::member(QString uid,QString name){
+    if(!validId(uid))return false;
     if(name.isEmpty()){
         auto group=occupants.constFind(target.guild);
-        if(group!=occupants.cend() && group->value(uid).room==target.channel)name=group->value(uid).name;
+        if(group!=occupants.cend()){
+            auto person=group->constFind(uid);
+            if(person!=group->cend() && person->room==target.channel)name=person->name;
+        }
     }
-    if(members.contains(uid)&&name.isEmpty())return;
-    if(members.size()>=512&&!members.contains(uid))return;
+    if(members.contains(uid)&&name.isEmpty())return false;
+    if(members.size()>=512&&!members.contains(uid))return false;
     if(uid==user)name="You";
     else if(name.isEmpty()){
         for(const auto &row:std::as_const(chat->rows)){
@@ -207,9 +210,11 @@ void VoiceController::member(QString uid,QString name){
         }
     }
     name=name.simplified().left(64);
-    members.insert(uid,name.isEmpty()?"User "+uid:name);
+    if(name.isEmpty())name="User "+uid;
+    if(members.value(uid)==name)return false;
+    members.insert(uid,name);
     if(volumes.contains(uid))command({{"user",uid},{"volume",volumes[uid]}});
-    refreshPeople();
+    return true;
 }
 void VoiceController::removeMember(QString uid){
     if(!members.remove(uid))return;
@@ -228,51 +233,69 @@ bool VoiceController::handleActivity(const QByteArray &line){
             quality->setToolTip("Voice gateway round trip");
             quality->setVisible(phase==Phase::Active||phase==Phase::Waiting);
         }
-    }else if(line.startsWith("join "))member(QString::fromLatin1(line.mid(5)));
+    }else if(line.startsWith("join ")){
+        if(member(QString::fromLatin1(line.mid(5))))refreshPeople();
+    }
     else if(line.startsWith("left "))removeMember(QString::fromLatin1(line.mid(5)));
     else if(line=="speaking"||line.startsWith("speaking ")){
-        speaking.clear();
+        QSet<QString> next;
+        bool joined=false;
         if(phase==Phase::Active&&!deaf)for(const auto &raw:line.mid(9).split(' ')){
             auto uid=QString::fromLatin1(raw);
             if(!validId(uid)||(uid==user&&(blocked||muted)))continue;
-            if(!members.contains(uid))member(uid);
-            if(members.contains(uid))speaking.insert(uid);
+            if(!members.contains(uid) && member(uid))joined=true;
+            if(members.contains(uid))next.insert(uid);
         }
-        refreshPeople();
+        if(!joined && next==speaking)return true;
+        speaking.swap(next);
+        if(joined)refreshPeople();
+        else {
+            if(next.size()!=speaking.size())refreshPeopleButton();
+            for(const auto &uid:std::as_const(next))if(!speaking.contains(uid))updateSpeaker(uid);
+            for(const auto &uid:std::as_const(speaking))if(!next.contains(uid))updateSpeaker(uid);
+        }
     }else return false;
     return true;
 }
-void VoiceController::refreshPeople(){
-    if(deaf)speaking.clear();
-    if(muted||blocked)speaking.remove(user);
-    scheduleRooms();
+void VoiceController::refreshPeopleButton(){
     const bool live=!speaking.isEmpty();
     peopleButton->setText(QString::number(members.size()));
     peopleButton->setAccessibleName(QString("Participants, %1 speaking out of %2").arg(speaking.size()).arg(members.size()));
     const QString style=live?"color:#79e4b0;":"";
     if(peopleButton->styleSheet()!=style)peopleButton->setStyleSheet(style);
     peopleButton->setToolTip(live?"Speaking / in call · Adjust volumes":"Participants and individual volumes");
+}
+void VoiceController::paintPerson(QListWidgetItem *row,const QString &uid){
+    const bool talking=speaking.contains(uid);
+    const bool silent=uid==user?(muted||deaf||blocked):quiet.contains(uid);
+    row->setText((talking?"●  ":"    ")+members.value(uid)+(talking?"  ·  Speaking":silent?"  ·  Muted":""));
+    row->setForeground(talking?QColor("#79e4b0"):QColor("#e2e7ef"));
+}
+void VoiceController::refreshPeople(){
+    if(deaf)speaking.clear();
+    if(muted||blocked)speaking.remove(user);
+    scheduleRooms();
+    refreshPeopleButton();
     if(!peoplePanel)return;
     // Update in place while speakers change, preserving selection and scroll.
     QSignalBlocker block(people);
     for(int i=people->count()-1;i>=0;--i)
         if(!members.contains(people->item(i)->data(Qt::UserRole).toString()))delete people->takeItem(i);
-    QHash<QString,QListWidgetItem*> rows;
+    peopleRows.clear();
+    peopleRows.reserve(members.size());
     for(int i=0;i<people->count();++i){
-        auto row=people->item(i);rows.insert(row->data(Qt::UserRole).toString(),row);
+        auto row=people->item(i);peopleRows.insert(row->data(Qt::UserRole).toString(),i);
     }
     for(auto it=members.cbegin();it!=members.cend();++it){
         const auto uid=it.key();
-        auto row=rows.value(uid);
+        auto row=people->item(peopleRows.value(uid,-1));
         if(!row){
+            peopleRows.insert(uid,people->count());
             row=new QListWidgetItem(people);row->setData(Qt::UserRole,uid);
             row->setToolTip(uid);row->setSizeHint(QSize(0,30));
         }
         chat->media->listAvatar(row,uid,it.value(),participantPhoto(uid));
-        const bool talking=speaking.contains(uid);
-        const bool silent=uid==user?(muted||deaf||blocked):quiet.contains(uid);
-        row->setText((talking?"●  ":"    ")+it.value()+(talking?"  ·  Speaking":silent?"  ·  Muted":""));
-        row->setForeground(talking?QColor("#79e4b0"):QColor("#e2e7ef"));
+        paintPerson(row,uid);
         if(uid!=user&&(!people->currentItem()||people->currentItem()->data(Qt::UserRole).toString()==user))
             people->setCurrentItem(row);
     }
@@ -313,6 +336,6 @@ void VoiceController::showPeople(){
         gainText->setText(QString("Playback volume  ·  %1%").arg(n));
     });
     layout->addWidget(label("0% mutes this person for you. Changes last for this call.","hint",true));
-    connect(panel,&QDialog::finished,this,[this]{peoplePanel=nullptr;});
+    connect(panel,&QDialog::finished,this,[this]{peoplePanel=nullptr;peopleRows.clear();});
     refreshPeople();panel->show();
 }

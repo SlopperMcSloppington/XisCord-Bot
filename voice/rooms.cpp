@@ -176,6 +176,7 @@ void VoiceController::scheduleRooms(){
 }
 void VoiceController::refreshRooms(){
     redrawRooms.stop();
+    sidebarPeers.clear();
     const auto saved=roomList->verticalScrollBar()->value();
     const bool preview=bool(chat->session->demo),compact=chat->compactMode;
     const bool folded=button->isChecked();
@@ -223,11 +224,15 @@ void VoiceController::refreshRooms(){
         set(row,r.name,{},tag,false,compact?27:35);
         if(active && (phase==Phase::Waiting||phase==Phase::Active)){
             auto ids=members.keys();
-            std::sort(ids.begin(),ids.end(),[&](const QString &a,const QString &b){
+            const int shown=qMin(6,ids.size());
+            std::partial_sort(ids.begin(),ids.begin()+shown,ids.end(),[&](const QString &a,const QString &b){
                 if((a==user)!=(b==user))return a==user;
-                return members.value(a).compare(members.value(b),Qt::CaseInsensitive)<0;
+                const int order=members.value(a).compare(members.value(b),Qt::CaseInsensitive);
+                return order?order<0:a<b;
             });
-            for(const auto &uid:ids.mid(0,6)){
+            for(int i=0;i<shown;++i){
+                const auto &uid=ids.at(i);
+                sidebarPeers.insert(uid,n);
                 auto child=roomList->item(n);
                 if(!child)child=new QListWidgetItem(roomList);
                 set(child,uid==user?display(chat->me):members.value(uid),uid,{},
@@ -240,6 +245,22 @@ void VoiceController::refreshRooms(){
     roomList->setProperty("rowsHeight",height);
     roomList->verticalScrollBar()->setValue(saved);
     fitSidebar();
+}
+// Activity arrives up to ten times per second. A speaker change does not
+// change the room order, photos, selection or volume control.
+void VoiceController::updateSpeaker(const QString &uid){
+    if(auto item=roomList->item(sidebarPeers.value(uid,-1))){
+        if(item->data(Person).toString()==uid){
+            QSignalBlocker block(roomList);
+            item->setData(Talking,speaking.contains(uid));
+        }
+    }
+    if(!peoplePanel)return;
+    auto row=people->item(peopleRows.value(uid,-1));
+    if(row && row->data(Qt::UserRole).toString()==uid){
+        QSignalBlocker block(people);
+        paintPerson(row,uid);
+    }
 }
 void VoiceController::fitSidebar(){
     if(!roomList)return;

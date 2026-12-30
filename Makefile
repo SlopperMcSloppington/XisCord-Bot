@@ -75,3 +75,11 @@ build/store_test: build/native/botstore.o build/native/keyring.o build/tests/sto
 check-store: build/store_test
 	./build/store_test
 test check: check-store
+
+.PHONY: benchmark
+build/performance: $(OBJECTS) build/tests/performance.o
+	$(CXX) $(LDFLAGS) $^ $(LDLIBS) -o $@
+benchmark: build/performance
+	@cp -r $(DATA) build/
+	QT_QPA_PLATFORM=offscreen ./build/performance
+-include build/tests/performance.d

@@ -225,7 +225,28 @@ struct VoiceCheck {
         CHECK(!sidebar("31",profile) && !painted(v->people,Qt::UserRole,"31",http->photos.value(profile)));
         v->chat->setLowMemory(false);
         FixtureGateway::until([&]{return sidebar("31",profile);});
+        // Activity-only updates leave the roster, icon and selection intact.
+        v->refreshRooms();
+        const auto selected=v->people->currentItem();
+        const auto peer=v->people->item(v->peopleRows.value("31",-1));
+        const auto sidebarRow=v->roomList->item(v->sidebarPeers.value("31",-1));
+        CHECK(peer && sidebarRow && selected);
+        const auto iconKey=sidebarRow->icon().cacheKey();
+        v->receiveWorker("speaking 31");
+        CHECK(peer->text().contains("Speaking") && sidebarRow->data(Qt::UserRole+5).toBool());
+        CHECK(!v->redrawRooms.isActive() && v->people->currentItem()==selected);
+        v->receiveWorker("speaking 31");
+        v->receiveWorker("speaking 1");
+        CHECK(!peer->text().contains("Speaking") && !sidebarRow->data(Qt::UserRole+5).toBool());
+        CHECK(!v->redrawRooms.isActive() && sidebarRow->icon().cacheKey()==iconKey);
+        v->receiveWorker("speaking 87");
+        CHECK(v->members.contains("87") && v->redrawRooms.isActive());
+        v->receiveWorker("left 87");
+        CHECK(!v->peopleRows.contains("87") && !v->speaking.contains("87"));
+        v->receiveWorker("speaking");
         v->peoplePanel->close();wait();
+        CHECK(v->peopleRows.isEmpty());
+        std::puts("PASS  Speaker updates preserve roster, participant selection and avatars");
         std::puts("PASS  Voice avatars, server overrides, partial events, late images and shared cache");
     }
     static void testLogin(){
@@ -253,6 +274,53 @@ struct VoiceCheck {
             login.token->setText(input);submit->click();
             CHECK(!login.session && !login.chat && login.token->text().isEmpty());
         }
+    }
+    static void chatPerformance(Chat *chat){
+        auto row=[&](int n,QString text=QString()){
+            return Obj{{"id",QString::number(n)},{"channel_id",chat->channel},
+                       {"author",chat->me},{"timestamp","2026-12-30T12:00:00Z"},
+                       {"content",text.isEmpty()?QString("line %1").arg(n):text}};
+        };
+        chat->findText->clear();
+        chat->following=true;
+        Rows messages;
+        for(int n=1000;n<1150;++n)messages.append(row(n));
+        chat->render(messages);wait(100);
+        CHECK(chat->firstPaint>2 && chat->rendered.contains("1149"));
+        auto retained=chat->rendered.value("1149");
+        chat->reveals["1000"].insert(1);chat->shownFiles["1001"].insert("file");
+        chat->addMessages({row(1150),row(1151,"❤️ ||hidden_token|| <:party:128>")});
+        wait(80);
+        CHECK(chat->rows.size()==150 && id(chat->rows.constFirst())=="1002");
+        CHECK(!chat->reveals.contains("1000") && !chat->shownFiles.contains("1001"));
+        CHECK(chat->rendered.value("1149")==retained && chat->rendered.contains("1151"));
+        CHECK(chat->bar()->value()==chat->bar()->maximum());
+        // Simulate a POST completing before the earlier message is polled.
+        chat->addMessages({row(1153)});
+        chat->addMessages({row(1152),row(1153)});
+        wait(80);
+        CHECK(chat->rows.size()==150 && id(chat->rows.at(148))=="1152" && id(chat->rows.at(149))=="1153");
+
+        chat->findPanel->show();wait();
+        chat->findText->setText(":PARTY:");
+        CHECK(chat->matches==QStringList{"1151"} && chat->searchLines.size()==150);
+        const auto prepared=chat->searchLines.constData();
+        chat->findText->setText("hidden_token");
+        CHECK(chat->matches.isEmpty() && chat->searchLines.constData()==prepared);
+        chat->findText->setText("❤️");
+        CHECK(chat->matches==QStringList{"1151"});
+        chat->applyRevisions({{"1151",Obj{{"content","new content"}}}},{});
+        CHECK(chat->matches.isEmpty());
+        chat->findText->setText("new content");CHECK(chat->matches==QStringList{"1151"});
+        chat->applyRevisions({},{"1151"});
+        CHECK(chat->matches.isEmpty());
+        chat->findText->setText(display(chat->me));CHECK(chat->matches.size()==149);
+        chat->setLowMemory(true);
+        CHECK(chat->searchLines.isEmpty() && chat->matches.size()==50);
+        chat->setLowMemory(false);chat->findText->clear();
+        CHECK(chat->searchLines.isEmpty());
+        chat->resetView();
+        std::puts("PASS  Live tail trimming, overlapping sends and search updates without spoiler leaks");
     }
     static void preview(){
         FixtureGateway ws;
@@ -290,6 +358,7 @@ struct VoiceCheck {
         CHECK(cat && cat->data(Qt::UserRole+7).isValid());
         chat->collapseSection(cat);CHECK(chat->channels->item(2)->isHidden());
         chat->collapseSection(cat);CHECK(!chat->channels->item(2)->isHidden());
+        chatPerformance(chat);
         chat->findChild<QPushButton*>("exitPreview")->click();wait();
         CHECK(!login.session && !login.chat && login.token->isVisible() && ws.opens==0);
         std::puts("PASS  V2 login and isolated offline preview, navigation and local send");

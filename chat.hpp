@@ -123,6 +123,8 @@ public:
     QWidget *findPanel=nullptr;
     QLineEdit *findText=nullptr;
     QLabel *findCount=nullptr;
+    struct SearchLine {QString mid,author,text,labels;};
+    QVector<SearchLine> searchLines;
     QStringList matches;
     int matchPosition=-1;
     void setupFind(QBoxLayout *layout);

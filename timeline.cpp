@@ -135,7 +135,7 @@ void Chat::addMessages(Rows batch) {
     latest=id(batch.last());
     // A POST can finish before the poll sees its message. Merge by ID
     // so a concurrent incoming message cannot be skipped or duplicated.
-    if(!rows.isEmpty() && !earlier(id(rows.last()),id(batch.first()))) {
+    if(!rows.isEmpty() && !earlier(id(rows.constLast()),id(batch.constFirst()))) {
         QSet<QString> existing;
         for(const auto &m:rows) existing.insert(id(m));
         batch.erase(std::remove_if(batch.begin(),batch.end(),[&](const Obj &m){return existing.contains(id(m));}),batch.end());
@@ -145,22 +145,29 @@ void Chat::addMessages(Rows batch) {
     if(detached || (!following && batch.size()+rows.size()>limit)) {
         detached=true;jump->setText("Jump to latest ↓");return;
     }
-    // When the hidden tail is already detached from its widgets, append in
-    // place. Retain the generic merge for concurrent sends and out-of-order IDs.
-    if(deferredTail && following && !detached && findPanel->isHidden() &&
-       (!thread->isVisible() || window()->isMinimized()) && !rows.isEmpty() &&
-       earlier(id(rows.constLast()),id(batch.constFirst())) && batch.size()<=limit){
-        const int trim=rows.size()+batch.size()-limit;
-        if(trim>0){
-            if(!reveals.isEmpty()||!shownFiles.isEmpty()){
-                for(int i=0;i<trim;++i){
-                    const auto mid=id(rows.at(i));
-                    reveals.remove(mid);shownFiles.remove(mid);
-                }
+    // An ordered append keeps every existing visible row and its predecessor
+    // intact. Reuse the scrolling path instead of diffing two entire pages.
+    // Use the full merge for overlapping IDs and cuts into the painted range.
+    const bool visible=thread->isVisible() && !window()->isMinimized();
+    const int trim=qMax(0,rows.size()+batch.size()-limit);
+    const bool canAppend=visible?(trim==0 || trim<firstPaint):deferredTail;
+    if(canAppend && following && findPanel->isHidden() && !rows.isEmpty() &&
+       batch.size()<=limit && earlier(id(rows.constLast()),id(batch.constFirst()))){
+        if(trim){
+            for(int i=0;i<trim;++i){
+                const auto mid=id(rows.at(i));
+                heights.remove(mid);reveals.remove(mid);shownFiles.remove(mid);
             }
             rows.remove(0,trim);older=true;
+            if(visible){
+                firstPaint-=trim;lastPaint-=trim;
+                // The first retained message can no longer be grouped.
+                heights.remove(id(rows.constFirst()));
+            }
         }
+        searchLines.clear();
         rows+=batch;
+        if(visible)materialize(rows,false);
         return;
     }
     Rows next=rows+batch;

@@ -174,7 +174,7 @@ void Chat::setupFind(QBoxLayout *layout) {
     prev->setText("↑");next->setText("↓");close->setText("×");
     for(auto b:{prev,next,close}) row->addWidget(b);
     layout->addWidget(findPanel);findPanel->hide();
-    auto hide=[this]{findPanel->hide();highlight({});editor->setFocus();};
+    auto hide=[this]{findPanel->hide();searchLines.clear();highlight({});editor->setFocus();};
     connect(close,&QToolButton::clicked,this,hide);
     auto esc=new QShortcut(QKeySequence("Esc"),findPanel);esc->setContext(Qt::WidgetWithChildrenShortcut);
     connect(esc,&QShortcut::activated,this,hide);
@@ -190,11 +190,34 @@ void Chat::findMessages(bool navigate) {
     auto query=findText->text().trimmed();
     auto old=matches.value(matchPosition);
     matches.clear();matchPosition=-1;
-    if(!query.isEmpty()) for(const auto &m:std::as_const(rows)) {
-        const auto s=searchableText(m["content"].toString());
-        if(s.contains(query,Qt::CaseInsensitive) || emojiLabels(s).contains(query,Qt::CaseInsensitive) ||
-           display(m["author"].toObject()).contains(query,Qt::CaseInsensitive))
-            matches<<id(m);
+    // Cache only the searchable projection of this page while Find is open.
+    // Keep a bounded prefix, scanning any excess directly without eviction churn.
+    const bool cache=!query.isEmpty() && findPanel->isVisible() && !lowMemory && !media->conserving;
+    if(!cache)searchLines.clear();
+    if(cache && searchLines.isEmpty()) {
+        int remaining=128*1024; // UTF-16 code units
+        searchLines.reserve(rows.size());
+        for(const auto &m:std::as_const(rows)){
+            SearchLine line{id(m),display(m["author"].toObject()),searchableText(m["content"].toString()),{}};
+            line.labels=emojiLabels(line.text);
+            if(line.labels==line.text)line.labels.clear();
+            remaining-=line.mid.size()+line.author.size()+line.text.size()+line.labels.size();
+            if(remaining<0)break;
+            searchLines.append(std::move(line));
+        }
+    }
+    for(const auto &line:std::as_const(searchLines)) {
+        if(line.text.contains(query,Qt::CaseInsensitive) || line.author.contains(query,Qt::CaseInsensitive) ||
+           line.labels.contains(query,Qt::CaseInsensitive))matches<<line.mid;
+    }
+    if(!query.isEmpty())for(int i=searchLines.size();i<rows.size();++i){
+        const auto &m=rows.at(i);
+        const auto text=searchableText(m["content"].toString());
+        if(text.contains(query,Qt::CaseInsensitive) || display(m["author"].toObject()).contains(query,Qt::CaseInsensitive)){
+            matches<<id(m);continue;
+        }
+        const auto labels=emojiLabels(text);
+        if(labels!=text && labels.contains(query,Qt::CaseInsensitive))matches<<id(m);
     }
     if(matches.isEmpty()) {
         findCount->setText(query.isEmpty()?"":"No results");

@@ -96,6 +96,8 @@ private:
     QSlider *gain=nullptr;
     QHash<QString,QString> members;
     QSet<QString> speaking,quiet;
+    // Rebuilt by the matching roster refresh. Store indexes, never item pointers.
+    QHash<QString,int> sidebarPeers,peopleRows;
     QHash<QString,int> volumes;
     bool eventFilter(QObject *object,QEvent *event) override;
     void hold(bool on);
@@ -109,8 +111,11 @@ private:
     void stopTest();
     void showPeople();
     void refreshPeople();
+    void refreshPeopleButton();
+    void paintPerson(QListWidgetItem *row,const QString &uid);
+    void updateSpeaker(const QString &uid);
     void selectPerson();
-    void member(QString uid,QString name={});
+    bool member(QString uid,QString name={});
     void removeMember(QString uid);
     void resetPeople();
     bool handleActivity(const QByteArray &line);

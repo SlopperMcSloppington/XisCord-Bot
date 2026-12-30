@@ -33,3 +33,9 @@ make RELEASE=1 check-audio
 The Qt tests use local HTTP replies, a WebSocket fixture and simulated voice events. They check bot identity, saved tokens, offline preview, chat, channel switching, microphone controls and reconnects. The storage tests also cover incorrect passphrases, damaged records and keyring failures.
 
 The Rust tests exercise encrypted voice locally. The additional audio test needs PulseAudio and pactl. It routes a tone through a private virtual device to test two-way audio, mute, push-to-talk and rejoining. No test needs a Discord account.
+
+## Offline benchmarks
+
+Run `make -j3 RELEASE=1 benchmark` to measure the desktop client with synthetic data. The test reports the median of seven timed batches after warm-up. The voice fixture has 32 rooms, a 16-person call and an open participant list. Search checks repeated misses across 150 loaded messages. The append test delivers bursts of 40 messages to the same page.
+
+Times include synchronous UI work and scheduled voice list refreshes. They exclude display painting between batches, network latency and audio processing. The final RSS reading covers only the offline desktop process. Compare builds on the same machine with the same flags.
