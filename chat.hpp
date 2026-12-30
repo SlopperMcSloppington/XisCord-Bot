@@ -236,7 +236,7 @@ public:
     QWidget *message(const Obj &m,bool compact=false,bool unread=false);
     void options(Obj m,QPoint pos);
     void reactions(QWidget *widget,const Obj &m);
-    void react(Obj m,Obj emoji);
+    void react(QString mid,Obj emoji);
     void applyReaction(QString mid,Obj emoji,bool add,bool mine);
     void setReply(Obj m);
     void updateContext();

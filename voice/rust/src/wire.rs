@@ -16,27 +16,61 @@ use tungstenite::{protocol::WebSocketConfig, Message, WebSocket};
 use zeroize::Zeroize;
 const MODE: &str = "aead_xchacha20_poly1305_rtpsize";
 const TICK: Duration = Duration::from_millis(20);
+const KEEP: Duration = Duration::from_secs(5);
 const LIMIT: usize = 1024 * 1024;
 
 // poll(2) takes whole milliseconds. Rounding down makes each 20 ms audio
 // deadline wake twice. While waiting for a peer there is no audio clock to
 // service. The WebSocket still wakes immediately on a new control message.
-fn wait_ms(audio: bool, until_frame: Duration, until_heartbeat: Duration) -> i32 {
+fn wait_ms(audio: bool, until_frame: Duration, until_heartbeat: Duration, solo: Option<Duration>) -> i32 {
     let delay = if audio {
         until_frame.min(TICK)
+    } else if let Some(keep) = solo {
+        keep.min(Duration::from_secs(1))
     } else {
         Duration::from_millis(60)
     };
     delay.min(until_heartbeat).as_nanos().div_ceil(1_000_000) as i32
 }
+
+// Only the WebSocket and a stop request need to wake a bot alone in a room.
+// A new participant arrives via the WebSocket before audio can start.
+fn poll_socket(fd: i32, stop_fd: i32, ms: i32) -> i32 {
+    let mut events = [
+        libc::pollfd { fd, events: libc::POLLIN, revents: 0 },
+        libc::pollfd { fd: stop_fd, events: libc::POLLIN, revents: 0 },
+    ];
+    let count = if stop_fd < 0 { 1 } else { 2 };
+    unsafe { libc::poll(events.as_mut_ptr(), count, ms) }
+}
 #[test]
 fn poll_deadlines() {
     let hb = Duration::from_secs(30);
-    assert_eq!(wait_ms(true, Duration::from_micros(19_315), hb), 20);
-    assert_eq!(wait_ms(true, Duration::ZERO, hb), 0);
-    assert_eq!(wait_ms(false, Duration::ZERO, hb), 60);
-    assert_eq!(wait_ms(false, TICK, Duration::from_micros(2333)), 3);
-    assert_eq!(wait_ms(true, TICK, Duration::from_millis(4)), 4);
+    assert_eq!(wait_ms(true, Duration::from_micros(19_315), hb, None), 20);
+    assert_eq!(wait_ms(true, Duration::ZERO, hb, None), 0);
+    assert_eq!(wait_ms(false, Duration::ZERO, hb, None), 60);
+    assert_eq!(wait_ms(false, TICK, Duration::from_micros(2333), None), 3);
+    assert_eq!(wait_ms(true, TICK, Duration::from_millis(4), None), 4);
+    assert_eq!(wait_ms(false, TICK, hb, Some(KEEP)), 1000);
+    assert_eq!(wait_ms(false, TICK, hb, Some(Duration::from_millis(7))), 7);
+    assert_eq!(wait_ms(false, TICK, Duration::from_millis(12), Some(KEEP)), 12);
+    assert_eq!(wait_ms(true, TICK, hb, Some(KEEP)), 20);
+}
+#[test]
+fn idle_poll_wakes_on_stop_or_gateway_data() {
+    use std::os::unix::net::UnixStream;
+    let ctrl = Controls::new();
+    let stop = ctrl.stop_signal.as_ref().unwrap().0.as_raw_fd();
+    let (mut rx, mut tx) = UnixStream::pair().unwrap();
+    let fd = rx.as_raw_fd();
+    assert_eq!(poll_socket(fd, stop, 0), 0);
+    tx.write_all(b"x").unwrap();
+    assert_eq!(poll_socket(fd, stop, 0), 1);
+    rx.read_exact(&mut [0]).unwrap();
+    assert_eq!(poll_socket(fd, stop, 0), 0);
+    ctrl.stop();
+    assert_ne!(ctrl.current() & STOP, 0);
+    assert_eq!(poll_socket(fd, stop, 0), 1);
 }
 fn id(v: &V) -> Option<u64> {
     v.as_str()?.parse().ok().filter(|x| *x != 0)
@@ -301,6 +335,7 @@ pub(crate) fn drive<S: Read + Write>(
     let mut speaking = false;
     let mut silence = 0u8;
     let mut previous_mode = MUTED;
+    let stop_fd = ctrl.stop_signal.as_ref().map(|(rx, _)| rx.as_raw_fd());
     let mut sent_keep = start;
     let mut keep_counter = 0u64;
     let mut input = [0u8; 4097];
@@ -327,11 +362,11 @@ pub(crate) fn drive<S: Read + Write>(
         if media.is_none() && start.elapsed() > Duration::from_secs(22) {
             return Err("timeout");
         }
-        if let Err(e) = ws.flush() {
-            if !blocked(&e) {
-                return Err("connection");
-            }
-        }
+        let write_pending = match ws.flush() {
+            Ok(()) => false,
+            Err(e) if blocked(&e) => true,
+            Err(_) => return Err("connection"),
+        };
         let mut exhausted = true;
         for _ in 0..48 {
             let msg = match ws.read() {
@@ -603,7 +638,7 @@ pub(crate) fn drive<S: Read + Write>(
             if mode & STOP != 0 {
                 return Ok(());
             }
-            if sent_keep.elapsed() > Duration::from_secs(5) {
+            if sent_keep.elapsed() >= KEEP {
                 let _ = sock.send(&keep_counter.to_be_bytes());
                 keep_counter = keep_counter.wrapping_add(1);
                 sent_keep = now;
@@ -736,6 +771,9 @@ pub(crate) fn drive<S: Read + Write>(
             continue;
         }
         let before_wait = Instant::now();
+        // Keep the short poll during connection setup, group transitions or
+        // backpressure, and as a fallback if the wake socket is unavailable.
+        let solo = !write_pending && media.is_some() && members.len() < 2 && stop_fd.is_some();
         let ms = wait_ms(
             announced,
             next.saturating_duration_since(before_wait),
@@ -744,22 +782,16 @@ pub(crate) fn drive<S: Read + Write>(
             } else {
                 heartbeat
             },
+            solo.then(|| KEEP.saturating_sub(sent_keep.elapsed())),
         );
         let ms = if let Some(end) = security_deadline {
-            ms.min(end.saturating_duration_since(before_wait).as_millis() as i32)
+            ms.min(end.saturating_duration_since(before_wait).as_nanos().div_ceil(1_000_000) as i32)
         } else {
             ms
         };
         if ms == 0 {
             continue;
         }
-        let mut poll = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        unsafe {
-            libc::poll(&mut poll, 1, ms);
-        }
+        poll_socket(fd, if solo { stop_fd.unwrap_or(-1) } else { -1 }, ms);
     }
 }

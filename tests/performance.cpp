@@ -2,6 +2,7 @@
 // Offline handler benchmarks. Do not use timing thresholds in correctness tests.
 #include "window.hpp"
 #include "voice/controller.hpp"
+#include <QtCore/qcryptographichash.h>
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -88,6 +89,29 @@ struct VoiceCheck {
         });
         require(chat->rows.size()==xc::max_rows && id(chat->rows.constLast())==QString::number(seq-1));
         std::printf("PERF desktop_rss %d KiB\n",rssKiB());
+
+        Obj reaction=message(seq++),heart{{"name","❤️"}};
+        Array badges;
+        for(const auto &glyph:{"❤️","👍","😂","😄","🔥","🚀","✅","💬"})
+            badges.append(Obj{{"emoji",Obj{{"name",glyph}}},{"count",2},{"me",false}});
+        reaction["reactions"]=badges;
+        const auto mid=id(reaction);
+        chat->render({reaction});settle(40);
+        require(chat->rendered.contains(mid));
+        measure("reaction",40,[&](int i){
+            chat->applyReaction(mid,heart,i%2==0,false);
+        });
+        require(chat->rows.constLast().value("reactions").toArray().first().toObject().value("count").toInt()==2);
+
+        QTemporaryFile file;
+        require(file.open());
+        const QByteArray payload(4*1024*1024,'z');
+        require(file.write(payload)==payload.size() && file.flush());
+        const auto expected=QCryptographicHash::hash(payload,QCryptographicHash::Sha256);
+        measure("attachment_4MiB",3,[&](int){
+            auto copy=Attachment::open(file.fileName());
+            require(copy && copy->digest==expected && copy->unchanged());
+        });
     }
 };
 

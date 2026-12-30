@@ -41,7 +41,7 @@ int openSource(const std::string &path) {
 bool sameTime(timespec a,timespec b) {
     return a.tv_sec==b.tv_sec && a.tv_nsec==b.tv_nsec;
 }
-bool copyFile(int src,int dst,const struct stat &before) {
+bool copyFile(int src,int dst,const struct stat &before,const FileSnapshot::Update &update) {
     char buffer[65536];
     for(off_t offset=0;offset<before.st_size;) {
         const auto count=std::min<off_t>(sizeof buffer,before.st_size-offset);
@@ -54,6 +54,7 @@ bool copyFile(int src,int dst,const struct stat &before) {
             if(written<=0) return false;
             done+=written;
         }
+        if(update && !update(buffer,static_cast<std::size_t>(n)))return false;
         offset+=n;
     }
     struct stat after{};
@@ -64,7 +65,7 @@ bool copyFile(int src,int dst,const struct stat &before) {
 FileSnapshot::~FileSnapshot() {
     if(fd>=0) {::close(fd);reserved.fetch_sub(length);}
 }
-FileSnapshot::Result FileSnapshot::capture(const std::string &path,std::int64_t remaining,int clipboard) {
+FileSnapshot::Result FileSnapshot::capture(const std::string &path,std::int64_t remaining,int clipboard,const Update &update) {
     if(fd>=0 || remaining<0) return Result::Invalid;
     Handle src{clipboard<0?openSource(path) : ::fcntl(clipboard,F_DUPFD_CLOEXEC,0)};
     struct stat before{};
@@ -77,12 +78,17 @@ FileSnapshot::Result FileSnapshot::capture(const std::string &path,std::int64_t 
     do {
         if(n>budget-used) return Result::Full;
     } while(!reserved.compare_exchange_weak(used,used+n));
+    // Release the reservation on every failure, including an interrupted digest.
+    struct Reservation {
+        std::int64_t bytes;
+        ~Reservation(){if(bytes)reserved.fetch_sub(bytes);}
+    } reservation{n};
     Handle copy{::memfd_create("xiscord-upload",MFD_CLOEXEC|MFD_ALLOW_SEALING)};
-    if(copy.fd<0 || ::fchmod(copy.fd,0600)!=0 || !copyFile(src.fd,copy.fd,before) ||
-       ::fcntl(copy.fd,F_ADD_SEALS,seals)!=0) {
-        reserved.fetch_sub(n);
+    struct stat frozen{};
+    if(copy.fd<0 || ::fchmod(copy.fd,0600)!=0 || !copyFile(src.fd,copy.fd,before,update) ||
+       ::fcntl(copy.fd,F_ADD_SEALS,seals)!=0 || ::fstat(copy.fd,&frozen)!=0 || frozen.st_size!=n)
         return Result::Invalid;
-    }
+    reservation.bytes=0;
     fd=copy.fd;
     copy.fd=-1;
     length=n;

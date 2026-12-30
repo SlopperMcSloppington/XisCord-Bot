@@ -3,7 +3,7 @@
 #include "version.hpp"
 #include "diagnostics.hpp"
 #include <algorithm>
-#include <QtCore/qcryptographichash.h>
+#include <openssl/evp.h>
 
 Upload Attachment::open(const QString &path,const QTemporaryFile *paste,qint64 maxSize,QString *error) {
     if(error) *error="Choose a readable regular file without symbolic links in its path.";
@@ -12,7 +12,11 @@ Upload Attachment::open(const QString &path,const QTemporaryFile *paste,qint64 m
     if(QFile::decodeName(encoded)!=path) return {};
     if(paste && (!paste->isOpen() || paste->handle()<0 || paste->fileName()!=path)) return {};
     auto file=std::shared_ptr<Attachment>(new Attachment);
-    const auto result=file->snapshot.capture(encoded.toStdString(),maxSize,paste?paste->handle():-1);
+    using Digest=std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)>;
+    Digest hash(EVP_MD_CTX_new(),EVP_MD_CTX_free);
+    if(!hash || EVP_DigestInit_ex(hash.get(),EVP_sha256(),nullptr)!=1)return {};
+    const auto result=file->snapshot.capture(encoded.toStdString(),maxSize,paste?paste->handle():-1,
+        [&](const char *bytes,std::size_t size){return EVP_DigestUpdate(hash.get(),bytes,size)==1;});
     using Result=xc::FileSnapshot::Result;
     if(result!=Result::Ok) {
         if(error && result==Result::TooLarge) *error="Attachments are limited to 10 MiB combined.";
@@ -22,10 +26,10 @@ Upload Attachment::open(const QString &path,const QTemporaryFile *paste,qint64 m
     file->path=path;
     file->name=QFileInfo(path).fileName();
     file->size=file->snapshot.size();
-    UploadDevice input(file);
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    if(!file->unchanged() || !hash.addData(&input) || input.pos()!=file->size) return {};
-    file->digest=hash.result();
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int length=0;
+    if(!file->unchanged() || EVP_DigestFinal_ex(hash.get(),digest,&length)!=1 || length!=32)return {};
+    file->digest=QByteArray(reinterpret_cast<const char *>(digest),int(length));
     file->selection=QRandomGenerator::global()->generate64();
     if(error) error->clear();
     return file;
@@ -37,12 +41,14 @@ qint64 UploadDevice::readData(char *data,qint64 length) {
     return file->snapshot.read(data,length,pos());
 }
 
-QString emojiCode(Obj e) {
-    auto s=e["name"].toString();
+QString emojiCode(const Obj &e) {
+    const auto s=e[QStringLiteral("name")].toString();
     if(s.isEmpty() || s.size()>80) return {};
-    if(!id(e).isEmpty()) {
-        if(!validId(id(e)) || !QRegularExpression(R"(\A[A-Za-z0-9_]{1,32}\z)").match(s).hasMatch()) return {};
-        return s+":"+id(e);
+    const auto uid=id(e);
+    if(!uid.isEmpty()) {
+        static const QRegularExpression name(R"(\A[A-Za-z0-9_]{1,32}\z)");
+        if(!validId(uid) || !name.match(s).hasMatch()) return {};
+        return s+":"+uid;
     }
     bool unicode=false;
     for(auto ch:s.toUcs4()) {
@@ -130,19 +136,38 @@ static QNetworkRequest safeRequest(const QString &url) {
     return req;
 }
 void Session::drain(QNetworkReply *r,int limit,std::function<void(int,bool,QByteArray)> done) {
-    auto bytes=std::make_shared<QByteArray>();
+    struct Body {QByteArray data;bool rejected=false;};
+    auto body=std::make_shared<Body>();
     r->setReadBufferSize(65536);
-    auto consume=[r,limit,bytes]{
-        if(r->isOpen()) bytes->append(r->read(limit+1-bytes->size()));
-        if(bytes->size()>limit && !r->isFinished()) r->abort();
+    auto consume=[r,limit,body]{
+        // Read straight into bounded storage. The response limit is not an
+        // allocation hint, and Content-Length need not match decoded bytes.
+        auto &bytes=body->data;
+        while(!body->rejected && r->isOpen()) {
+            const auto available=r->bytesAvailable();
+            if(available<=0)break;
+            const int used=bytes.size();
+            if(available>limit-used){body->rejected=true;break;}
+            const int chunk=qMin<int>(int(available),65536);
+            if(bytes.capacity()<used+chunk)
+                bytes.reserve(qMin(limit,qMax(used+chunk,bytes.capacity()*2)));
+            bytes.resize(used+chunk);
+            const auto received=r->read(bytes.data()+used,chunk);
+            if(received!=chunk)bytes.resize(used+qMax(0,int(received)));
+            if(received<=0){
+                body->rejected=received<0 || r->isFinished();
+                break;
+            }
+        }
+        if(body->rejected && !r->isFinished())r->abort();
     };
     connect(r,&QNetworkReply::readyRead,this,consume);
     connect(r,&QNetworkReply::finished,this,[=]{
         consume();
         int status=r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        bool ok=bytes->size()<=limit && r->error()==QNetworkReply::NoError;
+        bool ok=!body->rejected && r->error()==QNetworkReply::NoError;
         r->deleteLater();
-        done(status,ok,bytes->size()<=limit?*bytes:QByteArray());
+        done(status,ok,body->rejected?QByteArray():std::move(body->data));
     });
     QTimer::singleShot(40000,r,[r]{ if(!r->isFinished()) r->abort(); });
 }

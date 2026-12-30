@@ -46,6 +46,16 @@ static void attachments() {
     const auto extra=dir+"/empty";
     const int fd=::open(extra.c_str(),O_CREAT|O_RDWR|O_EXCL,0600);
     assert(fd>=0 && empty.capture(extra)==Result::Ok && empty.read(bytes,1,0)==0);
+    std::string data(2*65536+37,'a'),seen;
+    data[65536]='b';
+    data.back()='c';
+    assert(::pwrite(fd,data.data(),data.size(),0)==ssize_t(data.size()));
+    Snapshot streamed;
+    assert(streamed.capture(extra,Snapshot::limit,-1,[](const char*,size_t){return false;})==Result::Invalid);
+    assert(!streamed.sealed());
+    assert(streamed.capture(extra,Snapshot::limit,-1,[&](const char *buf,size_t n){
+        seen.append(buf,n);return true;
+    })==Result::Ok && streamed.sealed() && seen==data);
     assert(::ftruncate(fd,Snapshot::limit+1)==0 && large.capture(extra)==Result::TooLarge);
     assert(::close(fd)==0);
     std::filesystem::remove_all(root);

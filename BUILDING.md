@@ -38,4 +38,6 @@ The Rust tests exercise encrypted voice locally. The additional audio test needs
 
 Run `make -j3 RELEASE=1 benchmark` to measure the desktop client with synthetic data. The test reports the median of seven timed batches after warm-up. The voice fixture has 32 rooms, a 16-person call and an open participant list. Search checks repeated misses across 150 loaded messages. The append test delivers bursts of 40 messages to the same page.
 
-Times include synchronous UI work and scheduled voice list refreshes. They exclude display painting between batches, network latency and audio processing. The final RSS reading covers only the offline desktop process. Compare builds on the same machine with the same flags.
+The reaction test alternates one count on a message with eight reactions. The attachment test selects a 4 MiB file and verifies its sealed snapshot and SHA-256 digest.
+
+Times include synchronous UI work and scheduled voice list refreshes. They exclude display painting between batches, network latency and audio processing. The RSS reading covers only the offline desktop process after the append test. Compare builds on the same machine with the same flags.

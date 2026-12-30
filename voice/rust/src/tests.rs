@@ -484,6 +484,6 @@ fn with_gateway(virtual_audio: bool) {
         println!("Audible frames after rejoin: {open_heard} open mic, {held_heard} push-to-talk");
         assert!(open_heard > 5 && held_heard > 5 && open_heard + held_heard > 30);
     }
-    ctrl.mode.store(STOP, Ordering::SeqCst);
+    ctrl.stop();
     assert!(client.join().unwrap().is_ok());
 }

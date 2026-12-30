@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <string>
 
 namespace xc {
@@ -16,7 +17,11 @@ public:
     ~FileSnapshot();
     FileSnapshot(const FileSnapshot &)=delete;
     FileSnapshot &operator=(const FileSnapshot &)=delete;
-    Result capture(const std::string &path,std::int64_t remaining=limit,int clipboard=-1);
+    // Feed the digest from the same chunks written to the snapshot.
+    // Only commit the digest after capture returns Ok.
+    using Update=std::function<bool(const char *,std::size_t)>;
+    Result capture(const std::string &path,std::int64_t remaining=limit,int clipboard=-1,
+                   const Update &update={});
     bool sealed() const;
     std::int64_t size() const {return length;}
     std::int64_t read(char *out,std::int64_t count,std::int64_t offset) const;

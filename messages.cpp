@@ -154,7 +154,7 @@ void Chat::options(Obj m,QPoint pos) {
     menu->setAttribute(Qt::WA_DeleteOnClose);
     auto cid=channel;
     menu->addAction("Add reaction…",this,[=]{
-        emojiPicker(this,pos,[=](Obj e){if(channel==cid) react(m,e);});
+        emojiPicker(this,pos,[=](Obj e){if(channel==cid) react(id(m),e);});
     });
     const bool pinned=m.value("pinned").toBool();
     menu->addAction(pinned?"Unpin message":"Pin message",this,[=]{if(channel==cid) pin(id(m),!pinned);});
@@ -166,6 +166,28 @@ void Chat::options(Obj m,QPoint pos) {
         menu->addAction("Delete…",this,[=]{remove(m);});
     }
     menu->popup(pos);
+}
+namespace {
+class ReactionButton final : public QToolButton {
+    QString name;
+public:
+    const QString code;
+    int count=0;
+    ReactionButton(QString key,QString label):name(std::move(label)),code(std::move(key)) {
+        setObjectName("reaction");
+        setCheckable(true);
+        setCursor(Qt::PointingHandCursor);
+        setMaximumWidth(73);
+    }
+    void displayCount(int value,bool mine) {
+        if(count==value && !text().isEmpty() && isChecked()==mine)return;
+        count=value;
+        setChecked(mine);
+        const auto label=name.size()>6?name.left(5)+"…":name;
+        setText(icon().isNull()?label+" "+QString::number(value):QString::number(value));
+        setToolTip((mine?"Remove ":"Add ")+name);
+    }
+};
 }
 void Chat::reactions(QWidget *widget,const Obj &m) {
     auto row=static_cast<MessageRow*>(widget);
@@ -181,42 +203,46 @@ void Chat::reactions(QWidget *widget,const Obj &m) {
         grid=new QGridLayout(bar);grid->setContentsMargins(0,0,0,0);
         grid->setHorizontalSpacing(4);grid->setVerticalSpacing(3);grid->setColumnStretch(4,1);
     }
-    while(grid->count()) {
-        auto item=grid->takeAt(0);
-        item->widget()->hide();item->widget()->deleteLater();delete item;
-    }
+    // Keep matching buttons, their keyboard focus and pending image requests.
+    auto trim=[grid](int keep){
+        while(grid->count()>keep) {
+            auto item=grid->takeAt(grid->count()-1);
+            item->widget()->hide();item->widget()->deleteLater();delete item;
+        }
+    };
     int n=0;
-    for(auto v:m["reactions"].toArray()) {
-        auto reaction=v.toObject(),emoji=reaction["emoji"].toObject();
-        if(emojiCode(emoji).isEmpty()) continue;
-        auto name=emoji["name"].toString();
-        if(!id(emoji).isEmpty()) name=":"+name+":";
-        auto b=new QToolButton;
-        b->setObjectName("reaction");
-        b->setCheckable(true);b->setChecked(reaction["me"].toBool());
-        b->setText((name.size()>6?name.left(5)+"…":name)+" "+QString::number(reaction["count"].toInt(1)));
-        b->setToolTip((b->isChecked()?"Remove ":"Add ")+name);
-        b->setCursor(Qt::PointingHandCursor);
-        b->setMaximumWidth(73);
-        if(validId(id(emoji)) && !lowMemory) media->emoji(id(emoji),[button=QPointer<QToolButton>(b),reaction](QString data){
-            if(!button || data.isEmpty()) return;
-            QPixmap pm;
-            if(pm.loadFromData(QByteArray::fromBase64(data.toLatin1()),"PNG")) {
-                button->setIcon(pm);button->setIconSize({17,17});button->setText(QString::number(reaction["count"].toInt(1)));
-            }
-        });
-        connect(b,&QToolButton::clicked,this,[=](bool checked){b->setChecked(!checked);react(m,emoji);});
-        grid->addWidget(b,n/4,n%4,Qt::AlignLeft);
-        if(++n>=20) break;
+    for(const auto &v:m["reactions"].toArray()) {
+        const auto reaction=v.toObject(),emoji=reaction[QStringLiteral("emoji")].toObject();
+        const auto code=emojiCode(emoji);
+        if(code.isEmpty())continue;
+        auto b=n<grid->count()?static_cast<ReactionButton*>(grid->itemAt(n)->widget()):nullptr;
+        if(b && b->code!=code){trim(n);b=nullptr;}
+        if(!b){
+            auto name=emoji[QStringLiteral("name")].toString();
+            if(!id(emoji).isEmpty())name=":"+name+":";
+            b=new ReactionButton(code,name);
+            connect(b,&QToolButton::clicked,this,[this,b,mid=id(m),emoji](bool checked){
+                b->setChecked(!checked);react(mid,emoji);
+            });
+            grid->addWidget(b,n/4,n%4,Qt::AlignLeft);
+            if(validId(id(emoji)) && !lowMemory)media->emoji(id(emoji),[button=QPointer<ReactionButton>(b)](QPixmap icon){
+                if(!button || icon.isNull())return;
+                button->setIcon(icon);button->setIconSize({17,17});
+                button->setText(QString::number(button->count));
+            });
+        }
+        b->displayCount(reaction[QStringLiteral("count")].toInt(1),reaction[QStringLiteral("me")].toBool());
+        if(++n>=20)break;
     }
+    trim(n);
     bar->setVisible(n>0);
 }
-void Chat::react(Obj m,Obj emoji) {
-    auto mid=id(m),code=emojiCode(emoji);
+void Chat::react(QString mid,Obj emoji) {
+    const auto code=emojiCode(emoji);
     if(sending || code.isEmpty() || !rendered.contains(mid) || reacting.contains(mid+":"+code)) return;
     bool add=true;
-    for(auto current:rows) if(id(current)==mid) for(auto v:current["reactions"].toArray()) {
-        auto r=v.toObject();
+    for(const auto &current:std::as_const(rows)) if(id(current)==mid) for(const auto &v:current["reactions"].toArray()) {
+        const auto r=v.toObject();
         if(emojiCode(r["emoji"].toObject())==code) add=!r["me"].toBool();
     }
     auto path=route(channel)+"/"+mid+"/reactions/"+QString::fromLatin1(QUrl::toPercentEncoding(code))+"/@me";
@@ -230,9 +256,12 @@ void Chat::react(Obj m,Obj emoji) {
     },add?"PUT":"DELETE");
 }
 void Chat::applyReaction(QString mid,Obj emoji,bool add,bool mine) {
-    for(auto &m:rows) if(id(m)==mid) {
-        m["reactions"]=changedReaction(m["reactions"].toArray(),emoji,add,mine);
-        if(rendered.contains(mid)) reactions(rendered[mid],m);
+    for(int i=rows.size()-1;i>=0;--i) if(id(rows.at(i))==mid) {
+        const auto old=rows.at(i).value("reactions").toArray();
+        const auto next=changedReaction(old,emoji,add,mine);
+        if(next==old)return;
+        rows[i]["reactions"]=next;
+        if(auto widget=rendered.value(mid))reactions(widget,rows.at(i));
         return;
     }
 }

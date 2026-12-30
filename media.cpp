@@ -535,10 +535,10 @@ void Media::saveAvatar(const QString &url,QByteArray data) {
             QFile::remove(entry.absoluteFilePath());
     }
 }
-void Media::emoji(QString key,std::function<void(QString)> done) {
+void Media::emoji(QString key,std::function<void(QPixmap)> done) {
     if(!validId(key) || economy || conserving) return;
     if(auto hit=emojiCache.object(key)) {
-        QTimer::singleShot(0,this,[value=*hit,done]{done(value);});
+        done(*hit);
         return;
     }
     if(!emojiWaiting.contains(key)) {
@@ -558,14 +558,14 @@ void Media::nextEmoji() {
                 if(!self) return;
                 --self->emojiJobs;
                 auto callbacks=self->emojiWaiting.take(key);
-                QString src;
-                if(!self->economy && !self->underPressure() && !frame.image.isNull()) {
-                    QBuffer buffer;
-                    buffer.open(QIODevice::WriteOnly);
-                    if(frame.image.save(&buffer,"PNG")) src=QString::fromLatin1(buffer.data().toBase64());
+                // asyncFrame delivers on the GUI thread. Share the decoded
+                // 32px pixmap instead of re-encoding a PNG for each button.
+                QPixmap icon;
+                if(!self->economy && !self->underPressure()) {
+                    if(!frame.image.isNull()) icon=QPixmap::fromImage(std::move(frame.image));
+                    self->emojiCache.insert(key,new QPixmap(icon));
                 }
-                if(!self->economy) self->emojiCache.insert(key,new QString(src));
-                for(auto &fn:callbacks) fn(src);
+                for(auto &fn:callbacks) fn(icon);
                 QTimer::singleShot(0,self,&Media::nextEmoji);
             });
         };

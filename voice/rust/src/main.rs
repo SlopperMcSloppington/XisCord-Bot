@@ -11,6 +11,8 @@ use serde_json::Value;
 use std::{
     collections::HashMap,
     io::{self, BufRead, Read},
+    net::Shutdown,
+    os::unix::net::UnixStream,
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
         Arc, Mutex,
@@ -40,6 +42,8 @@ struct Changes {
 #[derive(Default)]
 struct Controls {
     mode: AtomicU8,
+    // An EOF wakes the voice socket poll as soon as the controller exits.
+    stop_signal: Option<(UnixStream, UnixStream)>,
     hold_until: AtomicU64,
     // The transport alone publishes a new nonzero generation when secure.
     // The ordered stdin reader can request one, but cannot open this gate.
@@ -52,7 +56,14 @@ impl Controls {
     fn new() -> Self {
         Self {
             mode: AtomicU8::new(MUTED),
+            stop_signal: UnixStream::pair().ok(),
             ..Self::default()
+        }
+    }
+    fn stop(&self) {
+        self.mode.store(STOP | MUTED | DEAF, Ordering::SeqCst);
+        if let Some((_, tx)) = &self.stop_signal {
+            let _ = tx.shutdown(Shutdown::Write);
         }
     }
     fn current(&self) -> u8 {
@@ -154,7 +165,7 @@ fn run() -> Result<()> {
                 break;
             }
         }
-        flag.mode.store(STOP | MUTED | DEAF, Ordering::SeqCst);
+        flag.stop();
     });
     wire::call(request, control)
 }

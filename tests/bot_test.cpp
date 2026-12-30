@@ -321,6 +321,33 @@ struct VoiceCheck {
         CHECK(chat->searchLines.isEmpty());
         chat->resetView();
         std::puts("PASS  Live tail trimming, overlapping sends and search updates without spoiler leaks");
+
+        chat->following=true;chat->detached=false;
+        auto sample=row(2020);
+        Obj custom{{"id","4523"},{"name","blob"}},heart{{"name","❤️"}};
+        sample["reactions"]=Array{Obj{{"emoji",custom},{"count",1},{"me",false}},
+                                  Obj{{"emoji",heart},{"count",2}}};
+        chat->render({sample});
+        auto widget=static_cast<MessageRow*>(chat->rendered.value("2020"));
+        CHECK(widget && widget->reactionBar);
+        auto grid=widget->reactionBar->layout();
+        CHECK(grid && grid->count()==2);
+        QPointer<QToolButton> first=static_cast<QToolButton*>(grid->itemAt(0)->widget());
+        QPointer<QWidget> second=grid->itemAt(1)->widget();
+        // A count arriving before the icon must survive the async callback.
+        chat->applyReaction("2020",custom,true,false);
+        CHECK(first.data()==grid->itemAt(0)->widget() && second.data()==grid->itemAt(1)->widget());
+        FixtureGateway::until([&]{return first && !first->icon().isNull();});
+        CHECK(first->text()=="2");
+        chat->applyReaction("2020",custom,true,true);
+        chat->applyReaction("2020",custom,true,true);
+        CHECK(first->isChecked() && first->text()=="3");
+        chat->gatewayEvent("MESSAGE_REACTION_REMOVE_EMOJI",
+                           {{"channel_id",chat->channel},{"message_id","2020"},{"emoji",custom}});
+        CHECK(grid->count()==1 && grid->itemAt(0)->widget()->toolTip().contains("❤️"));
+        chat->gatewayEvent("MESSAGE_REACTION_REMOVE_ALL",{{"channel_id",chat->channel},{"message_id","2020"}});
+        CHECK(grid->count()==0 && widget->reactionBar->isHidden());
+        std::puts("PASS  Reaction updates reuse buttons and preserve counts through late icon delivery");
     }
     static void preview(){
         FixtureGateway ws;
@@ -874,6 +901,29 @@ struct VoiceCheck {
 };
 struct AttachmentCheck {
     static void run() {
+        for(int size:{0,2*65536+37}){
+            QTemporaryFile file;
+            QByteArray bytes(size,'z');
+            if(size)bytes[65536]='t';
+            CHECK(file.open() && file.write(bytes)==size && file.flush());
+            auto copy=Attachment::open(file.fileName());
+            CHECK(copy && copy->unchanged() && copy->size==size);
+            CHECK(copy->digest==QCryptographicHash::hash(bytes,QCryptographicHash::Sha256));
+        }
+        auto http=new FixtureNetwork;
+        Session session(nullptr,http);
+        constexpr int limit=int(xc::preview_limit);
+        for(int size:{0,1,65535,65536,65537,limit,limit+1}){
+            http->originalBytes=QByteArray(size,'x');
+            if(size)http->originalBytes[size-1]='!';
+            bool done=false;
+            session.download("https://cdn.discordapp.com/attachments/10/42/original.png",[&](QByteArray body){
+                CHECK(!done && (size>limit?body.isEmpty():body==http->originalBytes));
+                done=true;
+            });
+            FixtureGateway::until([&]{return done;});
+        }
+        std::puts("PASS  Single-pass file digests and bounded replies across chunk and preview limits");
         QTemporaryFile source;
         CHECK(source.open());
         const QByteArray reviewed="reviewed attachment bytes";

@@ -92,7 +92,7 @@ public:
         :QIODevice(parent),file(std::move(input)) {open(ReadOnly|Unbuffered);}
     qint64 size() const override {return file->size;}
 };
-QString emojiCode(Obj emoji);
+QString emojiCode(const Obj &emoji);
 Array changedReaction(Array rows, Obj emoji, bool add, bool mine);
 bool previewUrl(const QString &value);
 Rows ordered(Array input,QString channel,QString after={});

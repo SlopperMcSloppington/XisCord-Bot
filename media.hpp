@@ -40,8 +40,8 @@ class Media final : public QObject {
     int active=0,loadingIcons=0;
     QHash<QString,QVector<QPointer<Tile>>> inflight;
 
-    QHash<QString,QVector<std::function<void(QString)>>> emojiWaiting;
-    QCache<QString,QString> emojiCache{128};
+    QHash<QString,QVector<std::function<void(QPixmap)>>> emojiWaiting;
+    QCache<QString,QPixmap> emojiCache{128};
     QQueue<QString> emojiQueue;
     int emojiJobs=0;
     void nextEmoji();
@@ -83,7 +83,7 @@ public:
     QProcess player;
     ~Media() override;
     void setEconomy(bool yes);
-    void emoji(QString numericId,std::function<void(QString)> done);
+    void emoji(QString numericId,std::function<void(QPixmap)> done);
     static QString avatarFile(const QString &url);
     static void saveAvatar(const QString &url,QByteArray data);
     static QByteArray cachedAvatar(const QString &url);
