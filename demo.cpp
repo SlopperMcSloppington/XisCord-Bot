@@ -100,7 +100,12 @@ Response Demo::request(QString path,QByteArray method,Obj body,Uploads files) {
             const auto key="upload-"+QString::number(file->selection);
             attachments.append(Obj{{"filename",file->name},{"demo_path",key}});
             recentUploads.append(file);
-            if(recentUploads.size()>32) recentUploads.removeFirst();
+            qint64 bytes=0;
+            for(const auto &entry:std::as_const(recentUploads)) bytes+=entry->size;
+            while(recentUploads.size()>32 || bytes>Attachment::limit) {
+                bytes-=recentUploads.first()->size;
+                recentUploads.removeFirst();
+            }
         }
         if(!attachments.isEmpty()) m["attachments"]=attachments;
         Array users;

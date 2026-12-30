@@ -84,7 +84,7 @@ impl Group {
         participants >= 2 && self.established && self.pending.is_none() && self.session.can_encrypt()
     }
 
-    // Do not time out a person sitting alone. Bound a failed recovery once
+    // Do not time out a person sitting alone. Bound every insecure state once
     // there is another participant, even if the voice socket becomes quiet.
     pub fn poll(&mut self, now: Instant, participants: usize) -> Result<Option<Instant>> {
         if self.is_secure(participants) {
@@ -96,7 +96,7 @@ impl Group {
             self.deadline = None;
         } else if participants < 2 {
             self.deadline = None;
-        } else if self.refreshing {
+        } else {
             let end = self.deadline.get_or_insert(now + RETRY_WINDOW);
             if now >= *end {
                 return Err("group-timeout");
@@ -109,6 +109,32 @@ impl Group {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initial_and_pending_security_are_bounded_but_an_empty_room_can_wait() {
+        let mut group = Group::new(21, 42).unwrap();
+        let now = Instant::now();
+        assert!(group.poll(now, 1).unwrap().is_none());
+
+        let initial_deadline = now + RETRY_WINDOW;
+        assert_eq!(group.poll(now, 2).unwrap(), Some(initial_deadline));
+        group.pending = Some(17);
+        assert_eq!(
+            group.poll(now + Duration::from_secs(1), 2).unwrap(),
+            Some(initial_deadline)
+        );
+
+        assert!(group.poll(now + Duration::from_secs(2), 1).unwrap().is_none());
+        let pending_start = now + Duration::from_secs(3);
+        assert_eq!(
+            group.poll(pending_start, 2).unwrap(),
+            Some(pending_start + RETRY_WINDOW)
+        );
+        assert_eq!(
+            group.poll(pending_start + RETRY_WINDOW, 2).unwrap_err(),
+            "group-timeout"
+        );
+    }
 
     #[test]
     fn recovery_is_bounded_but_an_empty_room_can_wait() {

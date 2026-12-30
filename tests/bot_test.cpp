@@ -6,6 +6,9 @@
 #include "version.hpp"
 #include <cstdio>
 #include <cstdlib>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <QtCore/qcryptographichash.h>
 #ifndef XC_SOUP
 #error "Bot fixtures need libsoup"
 #endif
@@ -548,10 +551,12 @@ struct VoiceCheck {
         for(auto line:{"endpoint-normalized","endpoint-ok","resolved","voice-ws","voice-hello"})
             v->receiveWorker(line);
         v->receiveWorker("transport");wait();
-        CHECK(v->phase==P::Waiting && !v->muted && v->audioMode()=="muted\n");
+        CHECK(v->phase==P::Waiting && !v->deadline.isActive() && !v->muted && v->audioMode()=="muted\n");
         capture(window,"waiting");
-        v->receiveWorker("ready");wait();
-        CHECK(v->phase==P::Active && !v->muted && v->audioMode()=="talk\n");
+        v->receiveWorker("securing");
+        CHECK(v->deadline.isActive() && v->audioMode()=="muted\n");
+        v->receiveWorker("ready 1");wait();
+        CHECK(v->phase==P::Active && !v->muted && !v->deadline.isActive() && v->audioMode()=="talk 1\n" && v->securityGeneration==1);
         CHECK(v->mic->accessibleName()=="Mute" && v->labelSub->text().contains("Mic on"));
         CHECK(chat->editor->toPlainText()=="unsent draft" && chat->channel=="80001");
         CHECK(v->members.value("31")=="Iris");
@@ -583,13 +588,19 @@ struct VoiceCheck {
         v->receiveWorker("first-rx");v->receiveWorker("first-tx");
         v->receiveWorker("securing");v->receiveWorker("group-reset");
         CHECK(v->phase==P::Waiting && v->audioMode()=="muted\n");
-        v->receiveWorker("group-restored");v->receiveWorker("ready");
-        CHECK(v->audioMode()=="talk\n");
+        CHECK(v->deadline.isActive());
+        v->receiveWorker("ready 1");
+        CHECK(v->phase==P::Waiting && v->deadline.isActive());
+        v->receiveWorker("waiting");
+        CHECK(v->phase==P::Waiting && !v->deadline.isActive());
+        v->receiveWorker("securing");
+        v->receiveWorker("group-restored");v->receiveWorker("ready 2");
+        CHECK(v->audioMode()=="talk 2\n" && !v->deadline.isActive() && v->securityGeneration==2);
         v->mic->click();
         FixtureGateway::until([&]{return ws.states.size()==2;});
         CHECK(v->muted && ws.states.last()["self_mute"].toBool());
-        v->receiveWorker("securing");v->receiveWorker("group-retry");v->receiveWorker("ready");
-        CHECK(v->muted && v->audioMode()=="muted\n");
+        v->receiveWorker("securing");v->receiveWorker("group-retry");v->receiveWorker("ready 3");
+        CHECK(v->muted && v->audioMode()=="muted\n" && v->securityGeneration==3);
         const auto emojiRequests=http->emojiPaths.size();
         auto row=http->demo.request(route(chat->channel),"POST",{{"content","private ❤️ server <:wave:784> message"}},{}).data.toObject();
         row["guild_id"]="10";dispatch(3,"MESSAGE_CREATE",row);
@@ -644,7 +655,7 @@ struct VoiceCheck {
         CHECK(!ws.states.last()["self_mute"].toBool());
         v->receiveWorker("transport");v->mic->click();
         FixtureGateway::until([&]{return ws.states.size()==9;});
-        v->receiveWorker("ready");
+        v->receiveWorker("ready 1");
         CHECK(v->muted && v->audioMode()=="muted\n" && ws.states.last()["self_mute"].toBool());
         v->hangup->click();
         FixtureGateway::until([&]{return ws.states.size()==10;});
@@ -657,7 +668,7 @@ struct VoiceCheck {
         joinMuted->click();v->optionsPanel->close();wait();
         join();
         FixtureGateway::until([&]{return ws.states.size()==11;});
-        v->receiveWorker("ready");
+        v->receiveWorker("ready 1");
         CHECK(v->muted && ws.states.last()["self_mute"].toBool() && v->audioMode()=="muted\n");
         v->hangup->click();
         FixtureGateway::until([&]{return ws.states.size()==12;});
@@ -673,7 +684,7 @@ struct VoiceCheck {
         v->optionsPanel->close();wait();
         join();
         FixtureGateway::until([&]{return ws.states.size()==13;});
-        v->receiveWorker("ready");
+        v->receiveWorker("ready 1");
         CHECK(v->muted && ws.states.last()["self_mute"].toBool() && v->audioMode()=="muted\n");
         v->hangup->click();
         FixtureGateway::until([&]{return ws.states.size()==14;});
@@ -684,7 +695,7 @@ struct VoiceCheck {
         CHECK(!ws.states.last()["self_mute"].toBool());
         dispatch(16,"VOICE_STATE_UPDATE",{{"guild_id","10"},{"channel_id","99"},{"user_id","1"},{"session_id","private-session"},{"mute",true}});
         FixtureGateway::until([&]{return v->blocked;});
-        v->receiveWorker("ready");
+        v->receiveWorker("ready 1");
         CHECK(v->muted && v->audioMode()=="muted\n" && !v->mic->isEnabled());
         v->networkDrop();
         FixtureGateway::until([&]{return ws.states.size()==16;});
@@ -693,14 +704,14 @@ struct VoiceCheck {
         v->timeout();
         FixtureGateway::until([&]{return ws.states.size()==17;});
         CHECK(ws.states.last()["self_mute"].toBool());
-        v->receiveWorker("ready");
+        v->receiveWorker("ready 1");
         CHECK(v->muted && v->audioMode()=="muted\n");
         v->hangup->click();
         FixtureGateway::until([&]{return ws.states.size()==18;});
         confirm(18);
         join();
         FixtureGateway::until([&]{return ws.states.size()==19;});
-        v->receiveWorker("transport");v->receiveWorker("ready");v->mic->click();
+        v->receiveWorker("transport");v->receiveWorker("ready 1");v->mic->click();
         FixtureGateway::until([&]{return ws.states.size()==20;});
         clickRoom("98");
         FixtureGateway::until([&]{return ws.states.size()==21;});
@@ -713,32 +724,109 @@ struct VoiceCheck {
         // Minimising while Discord still owes a leave acknowledgement must
         // mute the queued move, even after the window becomes visible again.
         for(bool before:{true,false}){
-            join();v->receiveWorker("ready");CHECK(v->audioMode()=="talk\n");
+            join();v->receiveWorker("ready 1");CHECK(v->audioMode()=="talk 1\n");
             clickRoom("98");CHECK(!v->awaitingLeave.isEmpty());
             if(before)v->minimise();
             confirm(seq++);
             if(!before)v->minimise();
-            v->receiveWorker("ready");
+            v->receiveWorker("ready 1");
             CHECK(v->target.channel=="98" && v->audioMode()=="muted\n");
             v->hangup->click();confirm(seq++);
         }
         for(int mode=0;mode<3;++mode){
-            join();v->receiveWorker("ready");
+            join();v->receiveWorker("ready 1");
             if(mode==1)v->mic->click();
             if(mode==2)v->deafen->click();
             v->end("Test failure");confirm(seq++);
-            CHECK(v->again->isVisible());v->again->click();v->receiveWorker("ready");
+            CHECK(v->again->isVisible());v->again->click();v->receiveWorker("ready 1");
             CHECK(v->muted && v->deaf==(mode==2));
             CHECK(v->audioMode()==(mode==2?"deaf\n":"muted\n"));
             v->hangup->click();confirm(seq++);
         }
+        // Rekey with a held key. A new ready event must not replay that hold.
+        v->push=true;
+        join();v->receiveWorker("transport");v->receiveWorker("ready 1");
+        v->held=true;v->muted=false;v->holdPulse.start();
+        CHECK(v->audioMode()=="hold 1\n");
+        v->receiveWorker("securing");
+        CHECK(!v->held && !v->holdPulse.isActive() && v->muted);
+        v->receiveWorker("ready 2");
+        CHECK(v->phase==P::Active && v->audioMode()=="muted\n");
+        v->hangup->click();confirm(seq++);v->push=false;
+
+        join();v->receiveWorker("transport");
+        CHECK(!v->deadline.isActive());
+        v->receiveWorker("securing");
+        CHECK(v->deadline.isActive());
+        v->deadline.start(100);
+        v->receiveWorker("securing");
+        CHECK(v->deadline.interval()==100);
+        FixtureGateway::until([&]{return v->phase==P::Failed;});
+        CHECK(v->detail.contains("encryption") && v->muted && !v->worker);
+        confirm(seq++);
+        std::puts("PASS  Voice setup timeout and push-to-talk across group changes");
         dispatch(seq++,"CHANNEL_UPDATE",{{"id","98"},{"guild_id","10"},{"name","Updated"},{"type",2}});
         wait(60);CHECK(v->roomList->item(0)->text()=="Updated");
         dispatch(seq++,"CHANNEL_DELETE",{{"id","98"},{"guild_id","10"}});
         wait(60);CHECK(v->roomList->count()==2);
         CHECK(chat->live && ws.opens==1 && ws.identifies==1);
+        QTemporaryDir area;CHECK(area.isValid());
+        CHECK(QDir(area.path()).mkdir("docs"));
+        const auto path=area.path()+"/docs/file.txt";
+        QFile source(path);
+        CHECK(source.open(QIODevice::WriteOnly) && source.write("first-data")==10);
+        source.close();
+        CHECK(QFile::link(area.path()+"/docs",area.path()+"/alias"));
+        CHECK(QFile::link(path,area.path()+"/final"));
+        chat->chooseFiles({area.path()+"/alias/file.txt"});
+        CHECK(chat->files.isEmpty() && !Attachment::open(area.path()+"/final"));
+        CHECK(!Attachment::open("/proc/self/status"));
+        chat->chooseFiles({path});
+        CHECK(chat->files.size()==1);
+        auto selected=chat->files.first();
+        CHECK(source.open(QIODevice::WriteOnly) && source.write("after-data")==10);
+        source.close();
+        auto updated=Attachment::open(path);
+        CHECK(updated && updated->digest!=selected->digest);
+        CHECK(UploadDevice(selected).readAll()=="first-data");
+        for(int attempt=0;attempt<2;++attempt){
+            http->multipart.clear();
+            bool done=false;
+            session->call(route("77777"),[&](Response r){CHECK(r.ok());done=true;},
+                          "POST",payload("attachment"),Uploads{selected});
+            FixtureGateway::until([&]{return done;});
+            CHECK(http->multipart.contains("first-data") && !http->multipart.contains("after-data"));
+        }
+        chat->cancel();
+        std::puts("PASS  No path symlinks and identical preview, multipart upload and retry");
         history(chat,http);
         v->shutDown();
+    }
+};
+struct AttachmentCheck {
+    static void run() {
+        QTemporaryFile source;
+        CHECK(source.open());
+        const QByteArray reviewed="reviewed attachment bytes";
+        CHECK(source.write(reviewed)==reviewed.size() && source.flush());
+        struct stat original{};
+        CHECK(::fstat(source.handle(),&original)==0);
+
+        auto selected=Attachment::open(source.fileName());
+        CHECK(selected && selected->size==reviewed.size() && selected->unchanged());
+        CHECK(selected->digest==QCryptographicHash::hash(reviewed,QCryptographicHash::Sha256));
+
+        auto pasted=Attachment::open(source.fileName(),&source);
+        CHECK(pasted && pasted->digest==selected->digest);
+        const QByteArray replacement(reviewed.size(),'X');
+        CHECK(source.resize(0) && source.seek(0));
+        CHECK(source.write(replacement)==replacement.size() && source.flush());
+        const timespec times[2]{original.st_atim,original.st_mtim};
+        CHECK(::futimens(source.handle(),times)==0);
+
+        UploadDevice input(selected);
+        CHECK(selected->unchanged() && input.readAll()==reviewed && UploadDevice(pasted).readAll()==reviewed);
+        std::puts("PASS  Attachment snapshot resists same-size source replacement");
     }
 };
 static QByteArray readTrace(FILE *f){
@@ -770,6 +858,7 @@ int main(int argc,char **argv){
     });
     app.setQuitOnLastWindowClosed(false);configure(app);
     app.setApplicationVersion(xiscordVersion);
+    AttachmentCheck::run();
     VoiceCheck::emoji();VoiceCheck::testLogin();VoiceCheck::preview();
     auto stream=std::tmpfile(),duplicate=std::tmpfile();
     CHECK(stream && duplicate);

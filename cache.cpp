@@ -6,7 +6,7 @@
 #include <unistd.h>
 
 Draft Chat::draft() const {
-    return {editor->toPlainText(),files,reply,pastes,selectedMentions};
+    return {editor->toPlainText(),files,reply,selectedMentions};
 }
 void Chat::savePlace() {
     if(channel.isEmpty() || resuming || rows.isEmpty() || restoring) return;

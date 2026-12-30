@@ -1,4 +1,4 @@
-XisCord-Bot 3.0.2      Void Linux x86_64 glibc
+XisCord-Bot 3.0.3      Void Linux x86_64 glibc
 Native Qt 5 and Rust
 
 Sign in with a Discord bot token or use Offline preview without an account.
@@ -45,6 +45,11 @@ Only bots can connect. The client supports server text and voice channels.
 
    Emoji in messages appear as text labels such as :heart:. Copy text
    and Edit use the original message. Search accepts both forms.
+
+   Select files without symbolic links in the path. A preview, upload and
+   retry all use the copy made at selection. Remove and reattach a file
+   to send later edits. The limit is 10 MiB per message and 40 MiB
+   across pending attachments.
 
 3. Save or remove bot tokens
 
@@ -103,6 +108,11 @@ Only bots can connect. The client supports server text and voice channels.
    keeps deafen on if it was active. Minimising during a room change
    keeps the next room muted until you unmute.
 
+   When another participant is present, voice encryption has 15 seconds
+   to finish setup or recover. Use Retry if it times out. A bot alone
+   in a channel can wait indefinitely. In push-to-talk mode, release
+   and press F8 again after encryption restarts.
+
    The voice list and participant window use server or account avatars.
    Initials appear while loading, when a photo is unavailable or when
    previews are turned off in low-memory mode.
@@ -158,7 +168,7 @@ Only bots can connect. The client supports server text and voice channels.
    voice-first-tx                A microphone frame was sent.
    voice-leave, voice-left       The bot left and Discord confirmed it.
 
-   voice-group-timeout or voice-group-limit means recovery stopped.
+   voice-group-timeout or voice-group-limit means setup or recovery stopped.
    Use Retry to start a fresh connection. The first-rx and first-tx
    markers appear only once for each voice worker.
 

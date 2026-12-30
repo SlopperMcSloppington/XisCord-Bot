@@ -9,12 +9,10 @@ inline QSize chatMinimumSize(QScreen *screen,bool compact) {
     return (compact?QSize(460,330):QSize(747,517)).boundedTo(usable);
 }
 
-using Paste=std::shared_ptr<QTemporaryFile>;
 struct Draft {
     QString text;
     Uploads files;
     Obj reply;
-    QVector<Paste> pastes;
     QHash<QString,QString> mentions;
 };
 struct ReadingPlace {QString message; int offset;};
@@ -68,9 +66,8 @@ public:
     void dragEnterEvent(QDragEnterEvent *) override;
     void dropEvent(QDropEvent *) override;
     bool attachMime(const QMimeData *);
-    void chooseFiles(QStringList paths,Paste paste={});
+    void chooseFiles(QStringList paths,const QTemporaryFile *paste=nullptr);
     Uploads files;
-    QVector<Paste> pastes;
     QHash<QString,Job> jobs;
     QHash<QString,QString> failures;
     QHash<QString,SendAttempt> retries;

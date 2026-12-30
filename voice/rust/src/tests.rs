@@ -69,11 +69,12 @@ fn setup() -> (DaveSession, DaveSession) {
 fn audio_controls_expire_and_coalesce() {
     let c = Controls::new();
     assert_eq!(c.current(), MUTED);
-    assert!(c.command("hold"));
+    c.ready_generation.store(1, Ordering::SeqCst);
+    assert!(c.command("hold 1"));
     assert_eq!(c.current(), 0);
     c.hold_until.store(boot_ms(), Ordering::SeqCst);
     assert_eq!(c.current(), MUTED);
-    assert!(c.command("talk"));
+    assert!(c.command("talk 1"));
     assert!(c.command(r#"{"input":"a","output":"b"}"#));
     assert_eq!(c.current(), MUTED);
     assert!(c.command(r#"{"user":"14","volume":0}"#));
@@ -88,6 +89,39 @@ fn audio_controls_expire_and_coalesce() {
     assert!(c.command("deaf"));
     assert_eq!(c.current(), DEAF | MUTED);
     assert_eq!(audio::peak(&[i16::MIN; 960]), 32768);
+}
+#[test]
+fn rekey_mute_rejects_stale_hold() {
+    let c = Controls::new();
+    assert!(c.command("talk 0"));
+    assert_eq!(c.current(), MUTED);
+    c.ready_generation.store(1, Ordering::SeqCst);
+    assert!(c.command("hold 1"));
+    assert_eq!(c.current(), 0);
+    c.ready_generation.store(0, Ordering::SeqCst);
+    assert!(c.command("hold 1") && c.command("talk 2"));
+    assert_eq!(c.current(), MUTED);
+    c.ready_generation.store(2, Ordering::SeqCst);
+    assert_eq!(c.current(), MUTED);
+    assert!(c.command("hold 1") && c.command("talk 1"));
+    // Finish an old command that was already past the generation check.
+    c.requested_generation.store(1, Ordering::SeqCst);
+    c.mode.store(HOLD, Ordering::SeqCst);
+    assert_eq!(c.current(), MUTED);
+    assert!(c.command("hold 2"));
+    assert_eq!(c.current(), 0);
+    assert!(c.command("muted"));
+    assert_eq!(c.current(), MUTED);
+}
+
+fn wait_for_generation(ctrl: &Controls, expected: u64) {
+    for _ in 0..500 {
+        if ctrl.ready_generation.load(Ordering::SeqCst) == expected {
+            return;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(ctrl.ready_generation.load(Ordering::SeqCst), expected);
 }
 #[test]
 fn two_way_local_encrypted_voice() {
@@ -323,6 +357,8 @@ fn with_gateway(virtual_audio: bool) {
     let (_, first_welcome) = invite(&first, &signer, &authority, 7);
     welcome(&mut ws, &first_welcome, 7);
     sync(&mut ws);
+    wait_for_generation(&ctrl, 1);
+    assert!(ctrl.command("hold 1"));
     // One person leaves the bot alone and later comes back. The same
     // voice socket stays open. The server does not send a second opcode 25.
     event(&mut ws, json!({"op":13,"d":{"user_id":"22"}}));
@@ -330,11 +366,14 @@ fn with_gateway(virtual_audio: bool) {
     event(&mut ws, json!({"op":21,"d":{"protocol_version":1,"transition_id":0}}));
     let second = package(&mut ws);
     assert_ne!(first, second);
+    wait_for_generation(&ctrl, 0);
     sync(&mut ws);
     event(&mut ws, json!({"op":11,"d":{"user_ids":["22"]}}));
     let (mut other, second_welcome) = invite(&second, &signer, &authority, 8);
     welcome(&mut ws, &second_welcome, 8);
     sync(&mut ws);
+    wait_for_generation(&ctrl, 2);
+    assert!(ctrl.command("hold 1"));
     assert_eq!(ctrl.current(), MUTED);
 
     // A rejected group should elicit opcode 31 then a fresh 26 on this
@@ -343,7 +382,8 @@ fn with_gateway(virtual_audio: bool) {
     if !virtual_audio {
         let mut last = second;
         for (seq, op) in [(9u8, 29u8), (11, 30)] {
-            assert!(ctrl.command("talk"));
+            let generation = ctrl.ready_generation.load(Ordering::SeqCst);
+            assert!(ctrl.command(&format!("talk {generation}")));
             ws.send(Message::binary(vec![0, seq, op, 0, seq, 0])).unwrap();
             let rejected = next(&mut ws);
             assert_eq!(rejected["op"], 31);
@@ -356,6 +396,8 @@ fn with_gateway(virtual_audio: bool) {
             let (_, new_welcome) = invite(&fresh, &signer, &authority, (seq+1) as u16);
             welcome(&mut ws, &new_welcome, seq+1);
             sync(&mut ws);
+            wait_for_generation(&ctrl, generation + 1);
+            assert_eq!(ctrl.current(), MUTED);
             last = fresh;
         }
     }
@@ -404,13 +446,13 @@ fn with_gateway(virtual_audio: bool) {
             }
             if i == 15 {
                 // Same command as an unmuted manual join on voice-ready.
-                assert!(ctrl.command("talk"));
+                assert!(ctrl.command("talk 2"));
             }
             if i == 90 {
                 assert!(ctrl.command("muted"));
             }
             if (115..180).contains(&i) && i % 10 == 5 {
-                assert!(ctrl.command("hold"));
+                assert!(ctrl.command("hold 2"));
             }
             if i == 180 {
                 ctrl.mode.store(DEAF | MUTED, Ordering::SeqCst);

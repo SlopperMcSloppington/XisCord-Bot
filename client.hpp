@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "qt.hpp"
+#include "native/upload.hpp"
 using Obj = QJsonObject;
 using Array = QJsonArray;
 using Rows = QVector<Obj>;
@@ -60,24 +61,24 @@ struct Response {
 };
 using Done=std::function<void(Response)>;
 using Download=std::function<void(QByteArray)>;
-// The path is a label only. Uploads, previews and retries share this descriptor.
+// The path is a label only. Uploads and previews share a private snapshot.
 class Attachment;
 using Upload=std::shared_ptr<const Attachment>;
 using Uploads=QVector<Upload>;
 class Attachment final {
-    int fd=-1;
-    qint64 modifiedSec=0,modifiedNsec=0;
+    xc::FileSnapshot snapshot;
     Attachment()=default;
     friend class UploadDevice;
 public:
-    static constexpr qint64 limit=10*1024*1024;
+    static constexpr qint64 limit=xc::FileSnapshot::limit;
     QString path,name;
+    QByteArray digest;
     qint64 size=0;
     quint64 selection=0;
     Attachment(const Attachment &)=delete;
     Attachment &operator=(const Attachment &)=delete;
-    ~Attachment();
-    static Upload open(const QString &path,const QTemporaryFile *paste=nullptr);
+    static Upload open(const QString &path,const QTemporaryFile *paste=nullptr,
+                       qint64 maxSize=limit,QString *error=nullptr);
     bool unchanged() const;
 };
 

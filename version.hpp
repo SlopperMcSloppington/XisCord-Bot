@@ -1,2 +1,2 @@
 #pragma once
-inline constexpr char xiscordVersion[] = "3.0.2";
+inline constexpr char xiscordVersion[] = "3.0.3";

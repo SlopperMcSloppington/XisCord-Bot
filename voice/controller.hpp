@@ -74,6 +74,7 @@ private:
     Target target;
     Phase phase=Phase::Idle;
     quint64 generation=0;
+    quint64 securityGeneration=0;
     bool refused=false,enabled=false,online=false,muted=true,deaf=false,blocked=false,serverDeaf=false;
     bool requested=false,wasActive=false,joinedRoom=false;
     int reconnects=0;

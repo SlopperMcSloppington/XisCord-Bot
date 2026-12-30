@@ -250,11 +250,10 @@ bool Chat::attachMime(const QMimeData *m) {
     if(image.isNull() || qint64(image.width())*image.height()>12000000) {
         status("Paste an image of up to 12 megapixels.");return true;
     }
-    auto tmp=std::make_shared<QTemporaryFile>(QDir::tempPath()+"/xiscord-XXXXXX.png");
-    if(!tmp->open() || !image.save(tmp.get(),"PNG") || !tmp->flush() || tmp->size()>Attachment::limit) {
+    QTemporaryFile tmp(QDir::tempPath()+"/xiscord-XXXXXX.png");
+    if(!tmp.open() || !image.save(&tmp,"PNG") || !tmp.flush() || tmp.size()>Attachment::limit) {
         status("Cannot attach this image. The upload limit is 10 MiB.");return true;
     }
-    chooseFiles({tmp->fileName()},tmp);
-    tmp->close();
+    chooseFiles({tmp.fileName()},&tmp);
     return true;
 }

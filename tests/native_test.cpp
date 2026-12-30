@@ -3,7 +3,57 @@
 #include <cassert>
 #include <cstdio>
 
+#include "native/upload.hpp"
+#include <filesystem>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static void attachments() {
+    using Snapshot=xc::FileSnapshot;
+    using Result=Snapshot::Result;
+    char temp[]="/tmp/xiscord-files-XXXXXX";
+    assert(::mkdtemp(temp));
+    const std::string root=temp,dir=root+"/docs",path=dir+"/note";
+    assert(::mkdir(dir.c_str(),0700)==0);
+    const int source=::open(path.c_str(),O_CREAT|O_RDWR|O_EXCL,0600);
+    assert(source>=0 && ::write(source,"reviewed",8)==8);
+    assert(::symlink(dir.c_str(),(root+"/alias").c_str())==0);
+    assert(::symlink(path.c_str(),(dir+"/link").c_str())==0);
+    assert(::mkfifo((dir+"/fifo").c_str(),0600)==0);
+    for(const auto &invalid:{root+"/alias/note",dir+"/link",dir+"/fifo",dir,
+                            dir+"/../docs/note",path+std::string("\0other",6),std::string("relative")}) {
+        Snapshot file;
+        assert(file.capture(invalid)==Result::Invalid && !file.sealed());
+    }
+    Snapshot selected,clipboard;
+    assert(selected.capture(path,7)==Result::TooLarge);
+    assert(selected.capture(path)==Result::Ok && selected.sealed());
+    assert(clipboard.capture(path,8,source)==Result::Ok);
+    struct stat info{};
+    assert(::fstat(source,&info)==0);
+    assert(::pwrite(source,"modified",8,0)==8);
+    const timespec times[]{info.st_atim,info.st_mtim};
+    assert(::futimens(source,times)==0 && ::close(source)==0);
+    assert(::unlink(path.c_str())==0 && ::symlink("/dev/null",path.c_str())==0);
+    char bytes[16]{};
+    for(auto copy:{&selected,&clipboard}) {
+        assert(copy->read(bytes,16,0)==8 && std::string(bytes,8)=="reviewed");
+        assert(copy->read(bytes,3,2)==3 && std::string(bytes,3)=="vie");
+        assert(copy->read(bytes,1,8)==0 && copy->read(bytes,1,-1)==-1);
+    }
+    Snapshot empty,large;
+    const auto extra=dir+"/empty";
+    const int fd=::open(extra.c_str(),O_CREAT|O_RDWR|O_EXCL,0600);
+    assert(fd>=0 && empty.capture(extra)==Result::Ok && empty.read(bytes,1,0)==0);
+    assert(::ftruncate(fd,Snapshot::limit+1)==0 && large.capture(extra)==Result::TooLarge);
+    assert(::close(fd)==0);
+    std::filesystem::remove_all(root);
+    std::puts("PASS  No symlinks, bounded file selection and sealed attachment snapshots");
+}
+
 int main() {
+    attachments();
     using namespace xc;
     assert(emoji_labels(U"before ❤️ ❤ after")==U"before :heart: :heart: after");
     assert(emoji_labels(U"🔥😂💀")==U":fire::joy::skull:");

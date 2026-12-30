@@ -632,7 +632,7 @@ void Chat::chooseChannel(QListWidgetItem *item) {
     auto draft=drafts.take(channel);
     selectedMentions=draft.mentions;
     editor->setPlainText(draft.text);
-    files=draft.files;reply=draft.reply;pastes=draft.pastes;updateContext();
+    files=draft.files;reply=draft.reply;updateContext();
     sending=jobs.contains(channel);
     returnPending=sending;
     showTransfer();

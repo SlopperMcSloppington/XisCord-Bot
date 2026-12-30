@@ -296,6 +296,8 @@ pub(crate) fn drive<S: Read + Write>(
     let mut seq: i64 = -1;
     let mut greeted = false;
     let mut announced = false;
+    let mut announced_securing = false;
+    let mut security_generation = 0u64;
     let mut speaking = false;
     let mut silence = 0u8;
     let mut previous_mode = MUTED;
@@ -544,6 +546,11 @@ pub(crate) fn drive<S: Read + Write>(
                 }
                 _ => (),
             }
+            // Pause before consuming an already-buffered Execute / Welcome.
+            // A complete round trip within one batch must still revoke PTT.
+            if announced && !group.is_secure(members.len()) {
+                break;
+            }
         }
         let now = Instant::now();
         if greeted && now >= next_hb {
@@ -559,7 +566,7 @@ pub(crate) fn drive<S: Read + Write>(
             next_hb = now + heartbeat;
             ack = false;
         }
-        let recovery_deadline = group.poll(now, members.len())?;
+        let security_deadline = group.poll(now, members.len())?;
         if let (Some(sock), Some(m)) = (&udp, media.as_mut()) {
             if let Some(changes) = ctrl.take() {
                 if let Some((input, output)) = changes.routes {
@@ -572,16 +579,18 @@ pub(crate) fn drive<S: Read + Write>(
             }
             // Select devices before reading the mute switch. A route update
             // forces mute and must never open the new microphone for a frame.
-            let mode = ctrl.current();
-            if mode & STOP != 0 {
-                return Ok(());
-            }
             let secure = group.is_secure(members.len());
-            if secure != announced {
+            let securing = !secure && security_deadline.is_some();
+            if secure != announced || securing != announced_securing {
                 announced = secure;
-                println!("{}", if secure { "ready" } else { "securing" });
-                if !secure {
-                    ctrl.mode.fetch_or(MUTED, Ordering::SeqCst);
+                announced_securing = securing;
+                if secure {
+                    security_generation = security_generation.checked_add(1).ok_or("protocol")?;
+                    ctrl.ready_generation.store(security_generation, Ordering::SeqCst);
+                    println!("ready {security_generation}");
+                } else {
+                    ctrl.ready_generation.store(0, Ordering::SeqCst);
+                    println!("{}", if securing { "securing" } else { "waiting" });
                     m.clear();
                     devices.close();
                     local_talking = 0;
@@ -589,6 +598,10 @@ pub(crate) fn drive<S: Read + Write>(
                     speaking = false;
                     silence = 0;
                 }
+            }
+            let mode = ctrl.current();
+            if mode & STOP != 0 {
+                return Ok(());
             }
             if sent_keep.elapsed() > Duration::from_secs(5) {
                 let _ = sock.send(&keep_counter.to_be_bytes());
@@ -732,7 +745,7 @@ pub(crate) fn drive<S: Read + Write>(
                 heartbeat
             },
         );
-        let ms = if let Some(end) = recovery_deadline {
+        let ms = if let Some(end) = security_deadline {
             ms.min(end.saturating_duration_since(before_wait).as_millis() as i32)
         } else {
             ms

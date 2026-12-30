@@ -275,6 +275,7 @@ void VoiceController::begin(Target t,bool keepMuted,bool keepDeaf){
 }
 void VoiceController::join(bool manual,bool keepMuted){
     ++generation;
+    securityGeneration=0;
     releaseMic();
     // The Gateway receives the intended mute state at join. The worker
     // stays muted until encryption is ready. Reconnects never open the mic.
@@ -361,9 +362,18 @@ void VoiceController::receiveWorker(QByteArray line){
         if(valid && line.size()==16)diagnostics::closed(code,true);
         return;
     }
+    bool readyLine=false;
+    quint64 readyGeneration=0;
+    if(line.startsWith("ready ")){
+        bool valid=false;
+        readyGeneration=line.mid(6).toULongLong(&valid);
+        readyLine=valid && (phase==Phase::Joining || phase==Phase::Waiting) &&
+                  readyGeneration!=0 && readyGeneration==securityGeneration+1 &&
+                  line=="ready "+QByteArray::number(readyGeneration);
+    }
     // The transport can be connected in an empty room before a peer is
     // available. Keep this latch through rekeys and automatic reconnects.
-    if(!joinedRoom && phase==Phase::Joining && (line=="transport" || line=="ready")){
+    if(!joinedRoom && phase==Phase::Joining && (line=="transport" || readyLine)){
         joinedRoom=true;
         chat->desk.voiceSound(true);
     }
@@ -372,18 +382,24 @@ void VoiceController::receiveWorker(QByteArray line){
         diagnostics::event(diagnostics::Event::VoiceTransport);
         phase=Phase::Waiting;
         deadline.stop();
-    }else if(line=="ready"){
+    }else if(readyLine){
+        securityGeneration=readyGeneration;
         diagnostics::event(diagnostics::Event::VoiceReady);
         phase=Phase::Active;deadline.stop();wasActive=true;
         if(!duration.isValid())duration.start();
         audio();
-    }else if(line=="securing"){
-        diagnostics::event(E::VoiceSecuring);
+    }else if(line=="securing" || line=="waiting"){
+        if(phase!=Phase::Waiting && phase!=Phase::Active)return;
+        // Backstop the worker's 15 s deadline without extending a pending wait.
+        if(line=="securing"){
+            diagnostics::event(E::VoiceSecuring);
+            if(!deadline.isActive())deadline.start(20000);
+        }else deadline.stop();
         phase=Phase::Waiting;
         // A participant change pauses capture. Preserve the user's mic
         // choice for this room, but never carry a held key through a rekey.
         if(held){releaseMic();update();}
-        speaking.clear();audio();deadline.stop();
+        speaking.clear();audio();
     }else if(line=="mic-failed"){
         diagnostics::event(E::VoiceMic);
         releaseMic();audio();update();detail="Mic unavailable · Check input";
@@ -404,7 +420,7 @@ void VoiceController::receiveWorker(QByteArray line){
         else if(cause=="removed")end("Disconnected by Discord.");
         else if(cause=="capacity")end("Room exceeds the voice participant limit.");
         else if(cause=="protocol")end("Discord voice protocol mismatch.");
-        else if(cause=="group-limit"||cause=="group-timeout")end("Voice encryption could not be restored. Retry to rejoin.");
+        else if(cause=="group-limit"||cause=="group-timeout")end("Voice encryption could not be established or restored. Retry to rejoin.");
         else if(cause=="endpoint-domain")end("Unrecognised voice server domain.");
         else if(cause=="endpoint-port")end("Invalid voice server port.");
         else if(cause=="endpoint-address")end("Voice server resolved to a blocked address.");
@@ -419,8 +435,8 @@ void VoiceController::receiveWorker(QByteArray line){
 QByteArray VoiceController::audioMode() const{
     if(deaf)return "deaf\n";
     if(muted||blocked||phase!=Phase::Active)return "muted\n";
-    if(push)return held?"hold\n":"muted\n";
-    return "talk\n";
+    if(push&&!held)return "muted\n";
+    return QByteArray(push?"hold ":"talk ")+QByteArray::number(securityGeneration)+'\n';
 }
 void VoiceController::audio(){
     if(worker)worker->write(audioMode());
@@ -474,6 +490,11 @@ void VoiceController::networkDrop(){
 void VoiceController::timeout(){
     if(phase==Phase::Reconnecting&&awaitingLeave.isEmpty()){
         if(online)join(false);else end("Voice offline. Retry once connected.");
+        return;
+    }
+    if(phase==Phase::Waiting){
+        diagnostics::event(E::VoiceGroupTimeout);
+        end("Voice encryption could not be established or restored. Retry to rejoin.");
         return;
     }
     diagnostics::event(E::VoiceTimeout);

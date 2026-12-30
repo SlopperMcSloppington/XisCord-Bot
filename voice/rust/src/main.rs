@@ -41,6 +41,10 @@ struct Changes {
 struct Controls {
     mode: AtomicU8,
     hold_until: AtomicU64,
+    // The transport alone publishes a new nonzero generation when secure.
+    // The ordered stdin reader can request one, but cannot open this gate.
+    ready_generation: AtomicU64,
+    requested_generation: AtomicU64,
     dirty: AtomicBool,
     pending: Mutex<Changes>,
 }
@@ -53,6 +57,10 @@ impl Controls {
     }
     fn current(&self) -> u8 {
         let mode = self.mode.load(Ordering::SeqCst);
+        let ready = self.ready_generation.load(Ordering::SeqCst);
+        if ready == 0 || ready != self.requested_generation.load(Ordering::SeqCst) {
+            return (mode & (DEAF | STOP)) | MUTED;
+        }
         if mode != HOLD {
             return mode;
         }
@@ -65,10 +73,23 @@ impl Controls {
     fn command(&self, cmd: &str) -> bool {
         let mode = match cmd {
             "muted" => MUTED,
-            "talk" => 0,
-            "hold" => {
-                self.hold_until.store(boot_ms() + 800, Ordering::SeqCst);
-                HOLD
+            _ if cmd.starts_with("talk ") || cmd.starts_with("hold ") => {
+                let Some((verb, generation)) = cmd.split_once(' ') else {
+                    return false;
+                };
+                let Ok(generation) = generation.parse::<u64>() else {
+                    return false;
+                };
+                if generation == 0 || generation != self.ready_generation.load(Ordering::SeqCst) {
+                    return true; // Discard a delayed command from an earlier group.
+                }
+                if verb == "hold" {
+                    self.hold_until.store(boot_ms() + 800, Ordering::SeqCst);
+                }
+                // Even if the transport rekeys between checking and writing,
+                // current() always requires this exact generation.
+                self.requested_generation.store(generation, Ordering::SeqCst);
+                if verb == "hold" { HOLD } else { 0 }
             }
             "deaf" => MUTED | DEAF,
             _ => {
@@ -149,7 +170,7 @@ fn main() {
         if cfg!(feature = "microcord") {
             println!("microcord-worker");
         } else {
-            println!("xiscord-3-guild-audio");
+            println!("xiscord-3-guild-audio-v2");
         }
         return;
     }

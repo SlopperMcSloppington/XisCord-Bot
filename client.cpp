@@ -3,45 +3,38 @@
 #include "version.hpp"
 #include "diagnostics.hpp"
 #include <algorithm>
-#include <cerrno>
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include <QtCore/qcryptographichash.h>
 
-Attachment::~Attachment() {if(fd>=0) ::close(fd);}
-Upload Attachment::open(const QString &path,const QTemporaryFile *paste) {
+Upload Attachment::open(const QString &path,const QTemporaryFile *paste,qint64 maxSize,QString *error) {
+    if(error) *error="Choose a readable regular file without symbolic links in its path.";
+    if(path.isEmpty() || !QDir::isAbsolutePath(path) || path.contains(QChar(0))) return {};
+    const auto encoded=QFile::encodeName(path);
+    if(QFile::decodeName(encoded)!=path) return {};
+    if(paste && (!paste->isOpen() || paste->handle()<0 || paste->fileName()!=path)) return {};
     auto file=std::shared_ptr<Attachment>(new Attachment);
-    if(path.isEmpty() || path.contains(QChar(0))) return {};
-    file->path=QFileInfo(path).absoluteFilePath();
-    file->name=QFileInfo(file->path).fileName();
-    if(paste) {
-        if(!paste->isOpen() || paste->fileName()!=file->path) return {};
-        file->fd=::fcntl(paste->handle(),F_DUPFD_CLOEXEC,0);
-    } else {
-        const auto encoded=QFile::encodeName(file->path);
-        file->fd=::open(encoded.constData(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK|O_NOCTTY);
+    const auto result=file->snapshot.capture(encoded.toStdString(),maxSize,paste?paste->handle():-1);
+    using Result=xc::FileSnapshot::Result;
+    if(result!=Result::Ok) {
+        if(error && result==Result::TooLarge) *error="Attachments are limited to 10 MiB combined.";
+        if(error && result==Result::Full) *error="Send or remove other attachments first. Up to 40 MiB can be pending.";
+        return {};
     }
-    struct stat info{};
-    if(file->fd<0 || ::fstat(file->fd,&info)!=0 || !S_ISREG(info.st_mode) || info.st_size<0) return {};
-    file->size=info.st_size;
-    file->modifiedSec=info.st_mtim.tv_sec;
-    file->modifiedNsec=info.st_mtim.tv_nsec;
+    file->path=path;
+    file->name=QFileInfo(path).fileName();
+    file->size=file->snapshot.size();
+    UploadDevice input(file);
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if(!file->unchanged() || !hash.addData(&input) || input.pos()!=file->size) return {};
+    file->digest=hash.result();
     file->selection=QRandomGenerator::global()->generate64();
+    if(error) error->clear();
     return file;
 }
 bool Attachment::unchanged() const {
-    struct stat info{};
-    return ::fstat(fd,&info)==0 && S_ISREG(info.st_mode) && info.st_size==size &&
-           info.st_mtim.tv_sec==modifiedSec && info.st_mtim.tv_nsec==modifiedNsec;
+    return snapshot.sealed() && size==snapshot.size();
 }
 qint64 UploadDevice::readData(char *data,qint64 length) {
-    const auto offset=pos();
-    if(length<=0 || offset>=size()) return 0;
-    // Never read past the original size, even if another process appends data.
-    const auto count=size_t(qMin(length,size()-offset));
-    ssize_t n;
-    do {n=::pread(file->fd,data,count,offset);} while(n<0 && errno==EINTR);
-    return n>0?n:-1;
+    return file->snapshot.read(data,length,pos());
 }
 
 QString emojiCode(Obj e) {

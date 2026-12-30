@@ -3,23 +3,21 @@
 #include <algorithm>
 #include <QtCore/qcryptographichash.h>
 
-void Chat::chooseFiles(QStringList paths,Paste paste) {
+void Chat::chooseFiles(QStringList paths,const QTemporaryFile *paste) {
     if(sending || paths.isEmpty()) return;
     auto next=files;
     qint64 total=0;
     for(const auto &file:std::as_const(next)) total+=file->size;
     for(const auto &path:paths) {
-        const auto absolute=QFileInfo(path).absoluteFilePath();
-        if(std::any_of(next.cbegin(),next.cend(),[&](const Upload &f){return f->path==absolute;})) continue;
+        if(std::any_of(next.cbegin(),next.cend(),[&](const Upload &f){return f->path==path;})) continue;
         if(next.size()>=10) {status("Attach up to ten files per message.");return;}
-        auto file=Attachment::open(absolute,paste.get());
-        if(!file) {status("Choose readable regular files. Symbolic links are not supported.");return;}
-        if(file->size>Attachment::limit-total) {status("Attachments are limited to 10 MiB combined.");return;}
+        QString error;
+        auto file=Attachment::open(path,paste,Attachment::limit-total,&error);
+        if(!file) {status(error);return;}
         total+=file->size;
         next.append(std::move(file));
     }
     files=std::move(next);
-    if(paste) pastes.append(std::move(paste));
     updateContext();editor->setFocus();status();
 }
 void Chat::attachmentMenu() {
@@ -31,7 +29,6 @@ void Chat::attachmentMenu() {
         menu->addAction("Remove  ·  "+title,this,[this,file,cid=channel]{
             if(cid!=channel || sending) return;
             files.removeAll(file);
-            for(int i=pastes.size()-1;i>=0;--i) if(pastes[i]->fileName()==file->path) pastes.removeAt(i);
             updateContext();
         });
     }
@@ -67,7 +64,7 @@ void Chat::updateContext() {
     context->setText(fontMetrics().elidedText(hints.join("  ·  "),Qt::ElideMiddle,qMax(135,thread->width()-(sending?435:230))));
 }
 void Chat::cancel() {
-    reply={};files.clear();pastes.clear();updateContext();
+    reply={};files.clear();updateContext();
 }
 void Chat::showTransfer() {
     const auto job=jobs.value(channel);
@@ -79,11 +76,12 @@ void Chat::showTransfer() {
         progress->setFormat(job->percent==100?"Finishing…":"%p%");
     }
 }
-// Keep a digest and a short-lived request ID, never a second copy of a draft
-// or a queued upload. A changed reply or attachment is a different message.
+// Retry identity follows the snapshotted bytes and upload metadata. The random
+// selection ID is only for local UI lifetime tracking.
 static QByteArray fingerprint(Obj body,const Uploads &files) {
     Array selections;
-    for(const auto &file:files) selections.append(QString::number(file->selection));
+    for(const auto &file:files) selections.append(Obj{{"name",file->name},
+        {"size",QString::number(file->size)},{"sha256",QString::fromLatin1(file->digest.toHex())}});
     body["localFiles"]=selections;
     return QCryptographicHash::hash(QJsonDocument(body).toJson(QJsonDocument::Compact),QCryptographicHash::Sha256);
 }
