@@ -386,6 +386,16 @@ struct VoiceCheck {
         chat->collapseSection(cat);CHECK(chat->channels->item(2)->isHidden());
         chat->collapseSection(cat);CHECK(!chat->channels->item(2)->isHidden());
         chatPerformance(chat);
+        chat->buttons.value("dm")->click();
+        CHECK(chat->channelItems.size()==5 && chat->voice->voiceHeader->isHidden());
+        chat->recipientId->setText("2");chat->openDirect->click();
+        FixtureGateway::until([&]{return chat->channel=="20" && chat->editor->isEnabled();});
+        CHECK(chat->rows.size()==1 && chat->heading->text()=="Nora" && ws.opens==0);
+        chat->editor->setPlainText("See you there!");
+        chat->sendButton->click();
+        FixtureGateway::until([&]{return chat->rows.size()==2 && !chat->sending;});
+        CHECK(ws.opens==0 && chat->rows.last()["content"]=="See you there!");
+        capture(login,"inbox");
         chat->findChild<QPushButton*>("exitPreview")->click();wait();
         CHECK(!login.session && !login.chat && login.token->isVisible() && ws.opens==0);
         std::puts("PASS  V2 login and isolated offline preview, navigation and local send");
@@ -480,7 +490,108 @@ struct VoiceCheck {
         FixtureGateway::until([&]{return !chat->pages.contains(cid);});
         CHECK(!late && chat->rows.size()==1 && !chat->activity.poll.denied);
     }
-    enum Scenario { Call, Rejected, Changed, Invalid, Personal, ChatDenied, Resume, IntentDenied, NoServers };
+    static void direct(Chat *chat,FixtureNetwork *http,FixtureGateway &ws) {
+        int seq=2;
+        auto dispatch=[&](const QString &kind,const Obj &payload){
+            ws.send({{"op",0},{"t",kind},{"s",seq++},{"d",payload}});
+        };
+        auto until=FixtureGateway::until;
+        CHECK(!chat->session->messageContent && chat->directChats.isEmpty());
+        chat->editor->setPlainText("unsent server draft");
+        auto first=http->demo.simulate({});
+        const auto cid=first["channel_id"].toString(),mid=id(first);
+        CHECK(cid=="20");
+        dispatch("MESSAGE_CREATE",first);
+        dispatch("MESSAGE_CREATE",first);
+        until([&]{return chat->activity.unread.get("20")!=nullptr;});
+        CHECK(chat->activity.unread.get("20")->n==1 && chat->directChats.size()==1);
+        CHECK(chat->channel=="80001" && chat->editor->toPlainText()=="unsent server draft");
+        CHECK(chat->destinations.get("20") && chat->destinations.get("20")->server=="dm");
+        auto badge=chat->buttons.value("dm")->findChild<QLabel*>("badge");
+        CHECK(badge && badge->text()=="1" && !badge->isHidden());
+        CHECK(http->dmOpens.isEmpty() && !http->paths.contains("/channels/20/messages?limit=50"));
+
+        // An invalid DM event must not reclassify a server channel or another peer.
+        Obj bad=first;
+        bad["id"]="90111";bad["channel_id"]="80001";dispatch("MESSAGE_CREATE",bad);
+        bad["channel_id"]="31";bad["channel_type"]=3;dispatch("MESSAGE_CREATE",bad);
+        bad.remove("channel_type");bad["author"]=chat->me;dispatch("MESSAGE_CREATE",bad);
+        bad["author"]=Obj{{"id","42"},{"bot",true}};dispatch("MESSAGE_CREATE",bad);
+        bad["author"]=Obj{{"id","42"},{"username","Someone else"}};
+        bad["channel_id"]=cid;dispatch("MESSAGE_CREATE",bad);
+        wait(60);
+        CHECK(chat->directChats.size()==1 && titleOf(chat->directChats.value(cid))=="Nora");
+        CHECK(chat->activity.unread.get("20")->n==1);
+
+        chat->openAlert("dm",cid);
+        until([&]{return chat->channel==cid && chat->rows.size()==1 && chat->editor->isEnabled();});
+        CHECK(id(chat->rows.first())==mid && chat->heading->text()=="Nora");
+        CHECK(chat->topicLabel->text().contains("User ID 2") && chat->editor->toPlainText().isEmpty());
+        CHECK(chat->editor->placeholderText()=="Message @Nora" && chat->directTools->isVisible());
+        CHECK(chat->voice->roomList->isHidden() && chat->voice->voiceHeader->isHidden());
+        CHECK(chat->channelItems.size()==1 && http->dmOpens.isEmpty());
+        chat->setReply(first);
+        chat->editor->setPlainText("private reply ❤️");
+        chat->sendButton->click();
+        until([&]{return !chat->sending && chat->rows.size()==2;});
+        CHECK(http->posts.size()==1 && http->posts.first()["message_reference"].toObject()["message_id"]==mid);
+        CHECK(http->paths.contains("/channels/20/messages") && chat->editor->toPlainText().isEmpty());
+        auto own=chat->rows.last();
+        dispatch("MESSAGE_CREATE",own);
+        auto next=http->demo.simulate({});
+        dispatch("MESSAGE_CREATE",next);
+        until([&]{return chat->rows.size()==3 && id(chat->rows.last())==id(next);});
+        dispatch("MESSAGE_UPDATE",{{"id",id(next)},{"channel_id",cid},{"content","private edit"}});
+        until([&]{return chat->rows.last()["content"]=="private edit";});
+        dispatch("MESSAGE_REACTION_ADD",{{"channel_id",cid},{"message_id",id(next)},
+                 {"user_id","2"},{"emoji",Obj{{"name","❤️"}}}});
+        until([&]{return chat->rows.last()["reactions"].toArray().size()==1;});
+        http->demo.history[cid].removeLast();
+        dispatch("MESSAGE_DELETE",{{"id",id(next)},{"channel_id",cid}});
+        until([&]{return chat->rows.size()==2;});
+        capture(*chat->window(),"direct");
+
+        chat->editor->setPlainText("draft for Nora");
+        chat->recipientId->setText("1");chat->openDirect->click();
+        chat->recipientId->setText("not an id");chat->openDirect->click();
+        CHECK(http->dmOpens.isEmpty() && chat->channel==cid);
+        chat->recipientId->setText(" 3 ");chat->openDirect->click();
+        chat->openDirect->click();
+        until([&]{return chat->channel=="21" && chat->editor->isEnabled();});
+        CHECK(http->dmOpens==QStringList{"3"} && http->posts.size()==1);
+        CHECK(chat->emptyPanel->isVisible() && chat->heading->text()=="kai");
+        CHECK(chat->editor->toPlainText().isEmpty() && chat->recipientId->text().isEmpty());
+        chat->editor->setPlainText("draft for kai");
+        auto again=http->demo.simulate({});
+        dispatch("MESSAGE_CREATE",again);
+        until([&]{return id(chat->channels->item(0)->data(Qt::UserRole).toJsonObject())==cid;});
+        CHECK(chat->channel=="21" && chat->editor->toPlainText()=="draft for kai");
+        chat->openDm("2");
+        until([&]{return chat->channel==cid && chat->editor->isEnabled();});
+        CHECK(chat->editor->toPlainText()=="draft for Nora" && http->dmOpens.size()==1);
+        CHECK(chat->rows.size()==3 && id(chat->rows.last())==id(again));
+        http->dmOverride={{"id","88"},{"type",1},{"recipients",Array{Obj{{"id","5"}}}}};
+        chat->openDm("4");
+        until([&]{return chat->openDirect->isEnabled();});
+        CHECK(!chat->directChats.contains("88") && chat->channel==cid);
+        http->dmOverride={};http->dmDenied=true;chat->openDm("4");
+        until([&]{return chat->notice->text().contains("Discord won’t");});
+        CHECK(chat->editor->toPlainText()=="draft for Nora" && !chat->session->authPaused());
+        http->dmDenied=false;http->lag=140;
+        chat->openDm("4");chat->switchTo("10","80001");
+        until([&]{return chat->openDirect->isEnabled() && chat->channel=="80001";});
+        CHECK(!chat->directChats.contains("22") && chat->editor->toPlainText()=="unsent server draft");
+        CHECK(chat->voice->rooms.size()==3 && chat->voice->voiceHeader->isVisible() && ws.states.isEmpty());
+        CHECK(http->posts.size()==1 && ws.opens==1 && ws.identifies==1);
+        const int oldEpoch=chat->epoch;
+        chat->reload();
+        until([&]{return chat->channel=="80001" && chat->editor->isEnabled() && chat->epoch>oldEpoch;});
+        chat->buttons.value("dm")->click();wait();
+        CHECK(chat->channelItems.size()==2 && chat->channel.isEmpty() && chat->emptyPanel->isVisible());
+        CHECK(chat->directChats.size()==2 && !chat->directChats.value(cid).contains("content"));
+        std::puts("PASS  Bot DMs, scoped history, live replies, edits, reactions, privacy errors and late opens");
+    }
+    enum Scenario { Call, Rejected, Changed, Invalid, Personal, ChatDenied, Resume, IntentDenied, NoServers, Direct };
     static void run(Scenario scenario){
         FixtureGateway ws;
         ws.calls=true;
@@ -489,7 +600,7 @@ struct VoiceCheck {
         window.setObjectName("root");
         auto http=new FixtureNetwork;
         auto session=new Session(&window,http);
-        if(scenario==IntentDenied){session->messageContent=true;ws.intents=34433;}
+        if(scenario==IntentDenied){session->messageContent=true;ws.intents=46721;}
         if(scenario==Call){
             http->demo.me["avatar"]="bot_photo";
             http->photos={{"/avatars/1/bot_photo.png",QColor("#a79016")},
@@ -504,6 +615,9 @@ struct VoiceCheck {
         CHECK(session->nativeVoiceAvailable() && session->sharedGateway() && session->me.value("bot").toBool());
         CHECK(http->paths.size()==2 && http->paths.last()=="/gateway/bot");
         session->call("/users/@me/channels",[](Response r){CHECK(!r.ok());});
+        session->call("/users/@me/channels",[](Response r){CHECK(!r.ok());},"POST",{{"recipient_id","1"}});
+        session->call("/users/@me/channels",[](Response r){CHECK(!r.ok());},"POST",{{"recipient_id","2"},{"content","no"}});
+        session->call("/users/@me/channels",[](Response r){CHECK(!r.ok());},"POST",{{"recipients",Array{"2","3"}}});
         session->call("/channels/20/call/ring",[](Response r){CHECK(!r.ok());},"POST");
         session->call("/channels/20/call/stop-ringing",[](Response r){CHECK(!r.ok());},"POST");
         session->call("/channels/20/messages",[](Response r){CHECK(!r.ok());},"POST",{{"content","synthetic.test.credential"}});
@@ -532,24 +646,27 @@ struct VoiceCheck {
         }
         FixtureGateway::until([&]{return v->online && chat->live;});
         CHECK(!chat->background.isActive() && ws.identifies==1);
-        CHECK(!chat->servers.contains("dm") && !http->paths.contains("/users/@me/channels"));
+        CHECK(chat->servers.contains("dm") && !http->paths.contains("/users/@me/channels"));
+        CHECK(chat->icons->itemAt(0)->widget()==chat->buttons.value("dm"));
         if(scenario==NoServers){
-            CHECK(chat->servers.isEmpty() && chat->channel.isEmpty() && chat->notice->text().contains("Install this bot"));
+            CHECK(chat->servers.size()==1 && chat->channel.isEmpty() && chat->server=="dm");
+            CHECK(chat->directTools->isVisible() && chat->emptyPanel->isVisible() && v->voiceHeader->isHidden());
             http->noServers=false;
             for(int count:{200,201,401}){
                 http->guildCount=count;
                 chat->reload();
-                FixtureGateway::until([&]{return chat->servers.size()==count && chat->channel=="80001";});
-                CHECK(chat->buttons.size()==count && chat->buttons.contains(QString::number(9+count)));
+                FixtureGateway::until([&]{return chat->servers.size()==count+1 && chat->channel=="80001";});
+                CHECK(chat->buttons.size()==count+1 && chat->buttons.contains(QString::number(9+count)));
                 CHECK(http->paths.contains("/users/@me/guilds?limit=200&after=209"));
             }
             CHECK(http->paths.contains("/users/@me/guilds?limit=200&after=409"));
             http->repeatPage=true;chat->reload();
             FixtureGateway::until([&]{return chat->notice->text().contains("did not advance");});
-            CHECK(chat->servers.size()==401);
+            CHECK(chat->servers.size()==402);
             return;
         }
         CHECK(chat->server=="10" && chat->channel=="80001" && v->rooms.size()==3);
+        if(scenario==Direct){direct(chat,http,ws);return;}
         if(scenario==Rejected || scenario==IntentDenied){
             const auto code=scenario==Rejected?4003:4014;
             soup_websocket_connection_close(ws.peer,code,nullptr);
@@ -661,6 +778,12 @@ struct VoiceCheck {
         CHECK(v->strip->isVisible() && v->strip->parentWidget()==chat->middle);
         CHECK(v->labelTop->text()=="Voice connected" && v->roomList->count()==5);
         capture(window,"voice");
+        chat->buttons.value("dm")->click();wait();
+        CHECK(chat->server=="dm" && v->voiceHeader->isHidden() && v->strip->isVisible());
+        CHECK(v->target.channel=="99" && v->phase==P::Active && ws.states.size()==1);
+        chat->switchTo("10","80001");
+        FixtureGateway::until([&]{return chat->channel=="80001" && chat->editor->isEnabled();});
+        CHECK(chat->editor->toPlainText()=="unsent draft" && v->voiceHeader->isVisible());
         // Browsing text while connected must preserve the call and drafts.
         window.resize(1120,752);
         chat->channels->setCurrentItem(chat->channelItems.value("80007"));
@@ -985,7 +1108,7 @@ int main(int argc,char **argv){
     diagnostics::event(diagnostics::Event::SharedGateway);
     StoreCheck::run();StoreCheck::keyring();
     VoiceCheck::denied();
-    for(auto scenario:{VoiceCheck::Call,VoiceCheck::Rejected,VoiceCheck::ChatDenied,VoiceCheck::Personal,VoiceCheck::IntentDenied,VoiceCheck::NoServers,
+    for(auto scenario:{VoiceCheck::Direct,VoiceCheck::Call,VoiceCheck::Rejected,VoiceCheck::ChatDenied,VoiceCheck::Personal,VoiceCheck::IntentDenied,VoiceCheck::NoServers,
                        VoiceCheck::Changed,VoiceCheck::Invalid,VoiceCheck::Resume}){
         std::printf("Running bot scenario %d\n",int(scenario));
         VoiceCheck::run(scenario);wait();
@@ -1002,7 +1125,7 @@ int main(int argc,char **argv){
         CHECK(data.contains(label));
     for(auto secret:{"synthetic","private","Nora","discord","Authorization","33445566778899","127.0.0.1","ticket","repair","/"})
         CHECK(!data.contains(secret));
-    CHECK(data.count(" gateway-identify")==14 && data.count(" gateway-opening")==15 && data.count(" gateway-retry")==1);
+    CHECK(data.count(" gateway-identify")==15 && data.count(" gateway-opening")==16 && data.count(" gateway-retry")==1);
     if(qEnvironmentVariableIsSet("XC_FIXTURE_TRACE"))std::fwrite(data.constData(),1,data.size(),stdout);
     QThreadPool::globalInstance()->waitForDone();
     std::printf("PASS  %d bot checks with local fixtures. No external account.\n",checks);

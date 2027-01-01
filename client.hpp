@@ -108,6 +108,7 @@ public:
     Obj me, statuses;
     QString initial;
     QHash<QString,Rows> history;
+    Array directChannels() const {return db.value("dms").toArray();}
     Obj simulate(QString current);
     Upload localFile(const QString &key) const;
     Response request(QString path,QByteArray method,Obj body,Uploads files);

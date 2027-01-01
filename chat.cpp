@@ -51,6 +51,7 @@ Chat::Chat(QWidget *owner,Session *client,std::function<void()> logout):
     connect(switcher,&QToolButton::clicked,this,&Chat::quickSwitch);
     titleRow->addWidget(switcher);
     side->addWidget(serverTitle);
+    setupDirect(side);
     channels=new QListWidget;
     channels->setObjectName("channelList");
     channels->setAccessibleName("Text channels");
@@ -265,6 +266,11 @@ Chat::Chat(QWidget *owner,Session *client,std::function<void()> logout):
     shortcut("F5",[this]{manualRefresh();});
     shortcut("Ctrl+R",[this]{manualRefresh();});
     shortcut("Ctrl+K",[this]{quickSwitch();});
+    shortcut("Ctrl+N",[this]{
+        if(session->authPaused() || !buttons.contains("dm"))return;
+        if(server!="dm")chooseServer("dm");
+        hiddenSide=false;syncSidebar();recipientId->setFocus();recipientId->selectAll();
+    });
     shortcut("Ctrl+L",logout);
     connect(bar(),&QScrollBar::rangeChanged,this,[this](int,int high){
         if(following && !restoring && !detached) bar()->setValue(high);
@@ -287,6 +293,13 @@ Chat::Chat(QWidget *owner,Session *client,std::function<void()> logout):
     connect(&background,&QTimer::timeout,this,&Chat::checkBackground);
     setCompact(qApp->property("compactOverride").toBool() || preferences.value("compactMode",false).toBool(),false);
     paintCounts();
+    if(session->demo){
+        for(const auto &entry:session->demo->directChannels()){
+            const auto c=entry.toObject();
+            const auto people=c.value("recipients").toArray();
+            if(people.size()==1)rememberDm(id(c),people.first().toObject());
+        }
+    }
     if(!session->demo) {
         session->onAuthPaused=[this]{pauseSession();};
         background.start(6000);
@@ -307,7 +320,7 @@ void Chat::pauseSession() {
     activity.poll={};activity.poll.failed(true,false);
     if(voice && voice->isEnabled())voice->rejectVoice("Voice stopped after a chat login error.");
     else if(voice && session->sharedGateway() && live){live=false;voice->shutDown();}
-    rail->setEnabled(false);channels->setEnabled(false);
+    rail->setEnabled(false);channels->setEnabled(false);directTools->setEnabled(false);
     editor->setReadOnly(true);attach->setEnabled(false);smile->setEnabled(false);
     retrySend->hide();mentionList->hide();
     if(!channel.isEmpty()&&!sending)editor->setEnabled(true);
@@ -335,7 +348,7 @@ void Chat::manualRefresh() {
             status();return;
         }
         authMessage.clear();checkLogin->hide();checkLogin->setEnabled(true);
-        rail->setEnabled(true);channels->setEnabled(true);editor->setReadOnly(false);
+        rail->setEnabled(true);channels->setEnabled(true);directTools->setEnabled(true);editor->setReadOnly(false);
         networkOk=true;updateConnection();status();
         background.start(6000);
         if(channel.isEmpty()&&server.isEmpty())reload();
@@ -366,7 +379,9 @@ void Chat::addServer(Obj guild) {
     badge->setAttribute(Qt::WA_TransparentForMouseEvents);
     badge->hide();
     if(dm) {
-        b->setIcon(circle(53,"DM","0",QPixmap(asset("discord_purple"))));
+        b->setAccessibleName("Direct Messages");
+        b->setToolTip("Direct Messages · Ctrl+N to open by user ID");
+        b->setIcon(symbolIcon("inbox",QColor("#bdcaff")));
         b->setIconSize({53,53});
     } else media->avatar(b,guild,53,true);
     sizeServer(b);
@@ -430,6 +445,7 @@ void Chat::serverPage(int serial,int key,QString after,Rows collected) {
         serverBackoff=0;networkOk=true;updateConnection();
         for(auto b:buttons) {icons->removeWidget(b);b->hide();b->deleteLater();}
         buttons.clear();servers.clear();serverOrder.clear();
+        addServer({});
         QString first;
         for(const auto &g:std::as_const(collected)) {
             if(g["name"].toString().isEmpty()) continue;
@@ -441,14 +457,9 @@ void Chat::serverPage(int serial,int key,QString after,Rows collected) {
             if(!servers.contains(pair.second.server)) stale.push_back(pair.first);
         for(const auto &key:stale) destinations.erase(key);
         arrangeServers();
-        if(first.isEmpty()){
-            leaveChannel();server.clear();channelItems.clear();channels->clear();
-            if(voice)voice->catalogue({},{});
-            serverName->setText("No servers");heading->setText("Add your bot to a server");
-            status("Install this bot on a server, then choose Settings → Reload server list.");
-            return;
-        }
-        chooseServer(servers.contains(server)?server:first,servers.contains(server)?channel:QString());
+        const bool keep=servers.contains(server) && !(server=="dm" && directChats.isEmpty() && !first.isEmpty());
+        if(first.isEmpty())first="dm";
+        chooseServer(keep?server:first,keep?channel:QString());
     });
 }
 void Chat::leaveChannel() {
@@ -484,12 +495,17 @@ void Chat::chooseServer(QString sid,QString requested) {
     if(voice) voice->catalogue(sid,{});
     updateMuteMenu();
     buttons[sid]->setChecked(true);
-    symbol->setPixmap(symbolIcon("hash").pixmap(23,23));
+    const bool dm=sid=="dm";
+    directTools->setVisible(dm);
+    channels->setAccessibleName(dm?"Direct messages":"Text channels");
+    symbol->setPixmap(symbolIcon(dm?"inbox":"hash").pixmap(23,23));
+    emptyPanel->findChild<QLabel*>("welcomeMark")->setPixmap(symbolIcon(dm?"inbox":"hash",Qt::white).pixmap(32,32));
     serverName->setText(servers[sid]);
     syncSidebar();
     serverName->setToolTip(servers[sid].toHtmlEscaped());
     heading->setText(sid=="dm"?"Direct Messages":"Choose a channel");
     channelItems.clear();channels->clear();nextDmOrder=starredDms=0;status("Loading…");
+    if(dm){showInbox(requested);return;}
     int key=epoch;
     session->call(channelRoute(sid),[=](Response r){
         if(key!=epoch) return;
@@ -512,11 +528,13 @@ void Chat::addChannel(Obj c,bool first) {
     const auto cid=id(c);
     if(channelItems.contains(cid)) return;
     const auto name=titleOf(c);
-    auto item=new QListWidgetItem(server=="dm"?dmIcon:channelIcon," "+name);
+    const auto users=c.value("recipients").toArray();
+    const auto peer=server=="dm" && users.size()==1?id(users.first().toObject()):QString();
+    auto item=new QListWidgetItem(peer.isEmpty()?channelIcon:QIcon(circle(22,name,peer))," "+name);
     channelItems.insert(cid,item);
     item->setData(Qt::UserRole,c);
     if(server=="dm") item->setData(Qt::UserRole+3,first?--nextDmOrder:channels->count());
-    item->setToolTip(name.toHtmlEscaped());
+    item->setToolTip(name.toHtmlEscaped()+(peer.isEmpty()?QString():" · "+peer));
     item->setSizeHint({0,compactMode?26:33});
     ++searchRevision;
     destinations.put(cid.toStdString(),{server,cid,name});
@@ -527,12 +545,7 @@ void Chat::addChannel(Obj c,bool first) {
     } else channels->addItem(item);
 }
 void Chat::fillChannels(Array data,QString requested) {
-    bool dm=server=="dm";
     if(voice) voice->catalogue(server,data);
-    if(dm) {
-        for(int i=0;i<channels->count();++i) data.append(channels->item(i)->data(Qt::UserRole).toJsonObject());
-        channelItems.clear();channels->clear();nextDmOrder=starredDms=0;
-    }
     QHash<QString,Obj> categories;
     QHash<QString,Rows> groups;
     QStringList order;
@@ -543,7 +556,7 @@ void Chat::fillChannels(Array data,QString requested) {
         seen.insert(id(c));
         int t=c["type"].toInt(-1);
         if(t==4) categories[id(c)]=c;
-        if(!(dm?(t==1 || t==3):(t==0 || t==5 || t==10 || t==11 || t==12))) continue;
+        if(!(t==0 || t==5 || t==10 || t==11 || t==12) || directChats.contains(id(c))) continue;
         auto p=c["parent_id"].toString();
         if(!groups.contains(p)) order<<p;
         groups[p]<<c;
@@ -573,11 +586,7 @@ void Chat::fillChannels(Array data,QString requested) {
             if(folded.contains(p))channelItems[id(c)]->setHidden(true);
         }
     }
-    if(dm) {
-        auto preferredItem=preferred>=0?channels->item(preferred):nullptr;
-        refreshChannelLabels();
-        if(preferred>=0) preferred=channels->row(preferredItem);
-    } else paintCounts();
+    paintCounts();
     if(!requested.isEmpty() && preferred<0) status("This conversation is no longer available.");
     else if(first>=0) channels->setCurrentRow(preferred>=0?preferred:first);
     else status("No text channels available. Voice channels appear in the sidebar.");
@@ -602,8 +611,8 @@ void Chat::channelWelcome(){
     bool on=!channel.isEmpty() && rows.isEmpty() && !detached && editor->isEnabled() && !session->authPaused();
     emptyPanel->setVisible(on);
     if(on){
-        emptyTitle->setText("Welcome to #"+heading->text());
-        emptyNote->setText("No messages to show in this channel.");
+        emptyTitle->setText(server=="dm"?"Direct messages with "+heading->text():"Welcome to #"+heading->text());
+        emptyNote->setText(server=="dm"?"This conversation has no messages yet.":"No messages to show in this channel.");
     }
 }
 void Chat::chooseChannel(QListWidgetItem *item) {
@@ -625,10 +634,11 @@ void Chat::chooseChannel(QListWidgetItem *item) {
     if(autoFold && !hiddenSide) {hiddenSide=true;syncSidebar();}
     updateMuteMenu();
     heading->setText(titleOf(c));heading->setToolTip(titleOf(c).toHtmlEscaped());
-    const auto topic=c["topic"].toString().simplified().left(512);
+    const auto topic=server=="dm"?"User ID "+id(c.value("recipients").toArray().first().toObject())
+                                 :c["topic"].toString().simplified().left(512);
     topicLabel->setText(topic.isEmpty()?QString():"  │   "+topic);
     topicLabel->setToolTip(topic.toHtmlEscaped());
-    editor->setPlaceholderText("Message #"+titleOf(c));
+    editor->setPlaceholderText((server=="dm"?"Message @":"Message #")+titleOf(c));
     auto draft=drafts.take(channel);
     selectedMentions=draft.mentions;
     editor->setPlainText(draft.text);
@@ -658,7 +668,7 @@ void Chat::quickSwitch() {
     d->resize(470,390);
     auto layout=box(d,false,{14,14,14,14},9);
     auto filter=new Search;
-    filter->setPlaceholderText("Search servers and text channels");
+    filter->setPlaceholderText("Search servers, channels and DMs");
     auto choices=filter->choices=new QListWidget;
     layout->addWidget(filter);
     layout->addWidget(choices);

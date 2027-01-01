@@ -38,10 +38,17 @@ bool reaction(View path) {
 }
 } // namespace
 
+bool dm_recipient(View user, View self) {
+    return digits(user) && user.front()!='0' && !less_id("18446744073709551615", user)
+        && positive(self) && user!=number(self);
+}
+
 bool allowed_request(View path, View method) {
     if (path.size() > 1700) return false;
     const bool get = method == "GET";
     if (path == "/users/@me" || path == "/gateway/bot") return get;
+    // Bots can open a single conversation. There is no inbox enumeration.
+    if (path == "/users/@me/channels") return method == "POST";
     if (take(path, "/users/@me/guilds?limit=200"))
         return get && (path.empty() || (take(path,"&after=") && positive(path)));
     if (take(path, "/guilds/")) return get && id_part(path) && path == "/channels";

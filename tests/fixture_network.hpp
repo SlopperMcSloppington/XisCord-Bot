@@ -52,6 +52,9 @@ public:
     QVector<Obj> posts;
     QHash<QString,Obj> accepted;
     QByteArray multipart,originalBytes;
+    QStringList dmOpens;
+    Obj dmOverride;
+    bool dmDenied=false;
     QNetworkReply *createRequest(Operation op,const QNetworkRequest &req,QIODevice *out) override {
         auto url=req.url();
         CHECK(req.attribute(QNetworkRequest::RedirectPolicyAttribute).toInt()==int(QNetworkRequest::ManualRedirectPolicy));
@@ -85,7 +88,13 @@ public:
         auto raw=out?out->readAll():QByteArray();
         if(raw.contains("name=\"payload_json\"")) multipart=raw;
         auto body=QJsonDocument::fromJson(raw).object();
-        CHECK(!path.contains("/call/") && path!="/users/@me/channels");
+        CHECK(!path.contains("/call/") && path!="/guilds/dm/channels");
+        if(path=="/users/@me/channels"){
+            CHECK(method=="POST" && body.size()==1 && validId(body.value("recipient_id").toString()));
+            dmOpens.append(body.value("recipient_id").toString());
+            if(dmDenied)return new FixtureReply(this,op,req,403,R"({"code":50007})");
+            if(!dmOverride.isEmpty())return new FixtureReply(this,op,req,200,QJsonDocument(dmOverride).toJson());
+        }
         if(path=="/gateway/bot")return new FixtureReply(this,op,req,200,QJsonDocument(gateway).toJson());
         if(guildCount && path.startsWith("/users/@me/guilds")){
             int after=repeatPage?0:QUrlQuery(url).queryItemValue("after").toInt();

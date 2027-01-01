@@ -103,7 +103,7 @@ QWidget *Chat::message(const Obj &m,bool compact,bool unread) {
     }
     auto attachments=m["attachments"].toArray();
     auto embeds=Media::embeds(m);
-    if(text.isEmpty() && attachments.isEmpty() && embeds.isEmpty() && !session->messageContent &&
+    if(text.isEmpty() && attachments.isEmpty() && embeds.isEmpty() && server!="dm" && !session->messageContent &&
        id(m.value("author").toObject())!=id(me) && m.value("type").toInt()==0)
         text="Message unavailable · Message Content is off";
     MessageText *body=nullptr;
@@ -159,6 +159,11 @@ void Chat::options(Obj m,QPoint pos) {
     const bool pinned=m.value("pinned").toBool();
     menu->addAction(pinned?"Unpin message":"Pin message",this,[=]{if(channel==cid) pin(id(m),!pinned);});
     menu->addAction("Reply",this,[=]{setReply(m);});
+    const auto author=m.value("author").toObject();
+    const auto uid=id(author);
+    if(server!="dm" && validId(uid) && uid!=id(me) && !author.value("bot").toBool() &&
+       !author.value("system").toBool() && !m.contains("webhook_id"))
+        menu->addAction("Message author",this,[this,cid,uid]{if(channel==cid)openDm(uid);});
     menu->addAction("Copy text",this,[=]{QApplication::clipboard()->setText(m["content"].toString());});
     if(id(m["author"].toObject())==id(me)) {
         menu->addSeparator();

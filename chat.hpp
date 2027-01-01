@@ -176,6 +176,17 @@ public:
     QHash<QString,QListWidgetItem*> channelItems;
     QStringList serverOrder;
     int nextDmOrder=0,starredDms=0;
+    // Session-local, bounded directory. Conversation history stays on Discord.
+    QHash<QString,Obj> directChats;
+    QStringList directOrder;
+    QWidget *directTools=nullptr;
+    QLineEdit *recipientId=nullptr;
+    QPushButton *openDirect=nullptr;
+    void setupDirect(QBoxLayout *side);
+    void openDm(QString uid);
+    bool rememberDm(const QString &cid,const Obj &person);
+    void directEvent(const QString &kind,const Obj &data);
+    void showInbox(QString requested);
     Obj presence;
     QSet<QString> reacting;
     QBoxLayout *icons,*messages;
@@ -203,7 +214,7 @@ public:
     void paintCounts(const QString &onlyChannel={});
     void paintChannel(QListWidgetItem *item);
     quint64 searchRevision=1;
-    QIcon dmIcon{asset("f5k")},channelIcon{asset("uI4")};
+    QIcon channelIcon{asset("uI4")};
     void markRead();
     bool reading(QString cid) const;
     void incoming(Obj m,QString sid);

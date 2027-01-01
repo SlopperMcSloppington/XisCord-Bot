@@ -33,12 +33,6 @@ QString Chat::recordIncoming(const Obj &m,const QString &sid,bool &changed) {
     if(!xc::less_id(activity.last(cidKey),midKey)) return {};
     const auto author=m[QStringLiteral("author")].toObject();
     const auto authorId=id(author),self=id(me);
-    if(server=="dm" && sid=="dm" && validId(authorId) && authorId!=self) {
-        if(!channelItems.contains(cid) && channels->count()<4096) {
-            addChannel({{"id",cid},{"type",1},{"recipients",Array{author}}},true);
-            changed=true;
-        }
-    }
     bool mentioned=m[QStringLiteral("mention_everyone")].toBool();
     const auto mentions=m[QStringLiteral("mentions")].toArray();
     for(const auto &u:mentions) if(id(u.toObject())==self) {mentioned=true;break;}
@@ -176,7 +170,8 @@ void Chat::gatewayEvent(QString kind,Obj data) {
         }
     }else if(kind=="MESSAGE_CREATE") {
         auto sid=data["guild_id"].toString(str(activity.server_of(cid.toStdString())));
-        incoming(data,sid.isEmpty()?"dm":sid);
+        if(!validId(sid))return;
+        incoming(data,sid);
         if(channel==cid) nudge();
     } else if(kind=="PRESENCE_UPDATE" || kind=="GUILD_CREATE" || kind=="READY") {
         auto list=kind=="PRESENCE_UPDATE"?Array{data}:data["presences"].toArray();

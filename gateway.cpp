@@ -171,7 +171,12 @@ class Gateway final : public VoiceLink {
                 chat->gatewayEvent(kind,d);
                 voice->snapshot(d,resuming);
             }
+            if(!d.contains("guild_id") && kind.startsWith("MESSAGE_")){
+                chat->directEvent(kind,d);
+                return;
+            }
             if(!validId(d.value("guild_id").toString()))return;
+            if(chat->directChats.contains(d.value("channel_id").toString()) && kind.startsWith("MESSAGE_"))return;
             if(kind.startsWith("MESSAGE_") || kind=="CHANNEL_DELETE")chat->gatewayEvent(kind,d);
             if(kind=="VOICE_STATE_UPDATE" || (up && kind=="VOICE_SERVER_UPDATE") ||
                kind=="CHANNEL_DELETE" || kind=="CHANNEL_CREATE" || kind=="CHANNEL_UPDATE")

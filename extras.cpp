@@ -26,7 +26,7 @@ void Chat::arrangeServers() {
         (on?starred:others).append(sid);
     }
     starred.append(others);
-    int position=0;
+    int position=buttons.contains("dm")?1:0;
     for(const auto &sid:std::as_const(starred)) {
         auto button=buttons.value(sid);
         if(icons->itemAt(position)->widget()!=button) {

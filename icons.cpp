@@ -18,6 +18,9 @@ QIcon symbolIcon(const QString &name,const QColor &ink){
     };
     if(name=="search"){
         p.drawEllipse(QPointF(10,10),6.7,6.7);line(15,15,21,21);
+    }else if(name=="inbox"){
+        p.drawRoundedRect(QRectF(3,5,18,14),3,3);
+        path({{4,7},{12,13},{20,7}});
     }else if(name=="hash"){
         line(9,3,6,21);line(18,3,15,21);line(4,9,21,9);line(3,15,20,15);
     }else if(name=="pin"){

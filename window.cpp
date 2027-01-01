@@ -99,7 +99,7 @@ Window::Window() {
     // viewer are available through the gear before a bot connects.
     content=new QCheckBox("Request Message Content intent");
     content->setObjectName("messageContent");
-    content->setToolTip("Enable this intent in the Developer Portal first. Voice works without it.");
+    content->setToolTip("Enable this intent in the Developer Portal first. DMs and voice work without it.");
     auto extra=new QMenu(login);
     auto intent=new QWidgetAction(extra);
     auto controls=panel("loginTools");
@@ -213,6 +213,7 @@ void Window::offline(){
     local->me=local->demo->me;
     local->me["bot"]=true;
     local->demo->me=local->me;
+    local->demo->simulate({});
     session=local;
     openChat();
 }

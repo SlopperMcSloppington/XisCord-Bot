@@ -49,7 +49,14 @@ Upload Demo::localFile(const QString &key) const {
 Response Demo::request(QString path,QByteArray method,Obj body,Uploads files) {
     if(path=="/users/@me") return {me};
     if(path.startsWith("/users/@me/guilds")) return {db["guilds"]};
-    if(path=="/users/@me/channels") return {db["dms"]};
+    if(path=="/users/@me/channels" && method=="POST") {
+        for(const auto &entry:directChannels()) {
+            const auto recipients=entry.toObject().value("recipients").toArray();
+            if(recipients.size()==1 && id(recipients.first().toObject())==body.value("recipient_id").toString())
+                return {entry};
+        }
+        return {{},"Offline preview supports user IDs 2 through 6.","access"};
+    }
     QStringList parts=path.section('?',0,0).split('/',Qt::SkipEmptyParts);
     auto cid=parts.value(1);
     if(parts.first()=="guilds") return {db["channels"].toObject()[cid]};

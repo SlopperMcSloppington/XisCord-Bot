@@ -4,6 +4,7 @@
 #include <cstdio>
 
 #include "native/upload.hpp"
+#include "gateway.hpp"
 #include <filesystem>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -91,12 +92,25 @@ int main() {
         assert(!allowed_request(guilds+suffix,"GET"));
     assert(!allowed_request(guilds+"&after=42","POST"));
     assert(!allowed_request("/users/@me/channels","GET"));
+    assert(allowed_request("/users/@me/channels","POST"));
+    for(auto method:{"DELETE","PATCH","PUT"})assert(!allowed_request("/users/@me/channels",method));
+    for(auto suffix:{"/","/20","?limit=100","/recipients"})
+        assert(!allowed_request(Id("/users/@me/channels")+suffix,"POST"));
+    assert(dm_recipient("18446744073709551615","1"));
+    for(auto uid:{"","1","01","0","02","2/3","@alice","18446744073709551616","123456789012345678901"})
+        assert(!dm_recipient(uid,"1"));
+    assert(!dm_recipient("12",""));
+    static_assert(botGateway::intents(false)==13953 && botGateway::intents(true)==46721);
     assert(!allowed_request("/channels/20/call/ring","POST"));
 
     Activity activity;
     assert(activity.next("").server.empty());
     activity.listed("dm");
     assert(activity.next("").server.empty());
+    assert(Id(activity.incoming("20","100","dm",false,false,false))=="New direct message");
+    assert(!activity.incoming("20","100","dm",false,false,false));
+    assert(!activity.incoming("20","101","dm",true,false,false));
+    assert(activity.unread.get("20")->n==1);
     activity.listed("10");activity.listed("11");activity.listed("10");
     for (int i=0;i<6;++i)assert(activity.next("").server==(i%2?"11":"10"));
     activity.observe("11","25","200",true);

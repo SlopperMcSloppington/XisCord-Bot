@@ -1,4 +1,4 @@
-XisCord-Bot 3.0.4 for Linux
+XisCord-Bot 3.0.5-dm.1 for Linux
 
 Gaim / Pidgin sound effects
 

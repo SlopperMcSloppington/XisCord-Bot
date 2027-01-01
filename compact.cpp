@@ -20,6 +20,7 @@ void Chat::syncSidebar() {
         label->setText(label->fontMetrics().elidedText(text,Qt::ElideRight,width));
     };
     if(!server.isEmpty())fit(serverName,servers.value(server),size-60);
+    if(recipientId)recipientId->setPlaceholderText(compactMode?"User ID":"Discord user ID");
     if(voice)voice->fitSidebar();
     fit(profileNameLabel,display(me),size-76);
     fit(profileSub,compactMode && session->demo?QString("Offline"):profileTag,size-76);

@@ -16,7 +16,7 @@ struct FixtureGateway {
     int identifies=0,opens=0,resumes=0,resumeSeq=-1;
     QByteArray host="gateway.discord.gg";
     bool calls=false;
-    int intents=1665;
+    int intents=13953;
     QList<Obj> states;
     bool opened=false;
     FixtureGateway(){CHECK(!active);active=this;}

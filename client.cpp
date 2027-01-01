@@ -262,7 +262,7 @@ static diagnostics::Request requestType(const QString &path,bool checking){
     if(path=="/users/@me")return checking?R::CheckLogin:R::Login;
     if(path=="/gateway/bot")return R::Gateway;
     if(path.startsWith("/users/@me/guilds"))return R::Servers;
-    if(path.startsWith("/guilds/"))return R::Channels;
+    if(path.startsWith("/guilds/") || path=="/users/@me/channels")return R::Channels;
     if(path.contains("/messages"))return R::Messages;
     return R::Api;
 }
@@ -270,6 +270,9 @@ void Session::call(QString path,Done done,QByteArray method,Obj body,Uploads fil
     auto fail=[=](QString msg){done({{},msg,"access"});};
     if(!xc::allowed_request(path.toStdString(),method.toStdString()) ||
        (!files.isEmpty() && (method!="POST" || files.size()>10))) return fail("Unsupported request.");
+    if(path=="/users/@me/channels" && (body.size()!=1 || !files.isEmpty() ||
+       !xc::dm_recipient(body.value("recipient_id").toString().toStdString(),id(me).toStdString())))
+        return fail("Enter the Discord user ID of someone other than this bot.");
     const bool identity=path=="/users/@me";
     if(paused && !(identity&&checking)){
         done({{},changed?"Login changed. Session paused.":"Session paused (401).","unauthorized"});
@@ -338,6 +341,8 @@ void Session::call(QString path,Done done,QByteArray method,Obj body,Uploads fil
         if(diagnostics::active())
             diagnostics::response(operation,status,o.value("code").toInt(-1),clock.elapsed()-started);
         auto result=xc::response(status,ok,!me.isEmpty(),!doc.isNull(),o["retry_after"].toDouble(),o["code"].toInt()==10008);
+        if(status==403 && o["code"].toInt()==50007)
+            result.message="Discord won’t let this bot message that user. They may have DMs disabled or no server in common with the bot.";
         if(result.wait) pause=qMax(pause,clock.elapsed()+result.wait*1000);
         if(status==401 && !identity && !paused && generation==authGeneration &&
            !verifiedBot().isEmpty()){

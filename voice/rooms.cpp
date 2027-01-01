@@ -190,8 +190,10 @@ void VoiceController::refreshRooms(){
     roomHint->setText(!awaitingLeave.isEmpty()?"Leaving channel…":
         refused?"Voice unavailable":preview?"Offline preview · Voice disabled":
         !online?"Connecting to Gateway…":rooms.isEmpty()?"No voice channels":"");
-    roomHint->setVisible(!folded && !roomHint->text().isEmpty());
-    roomList->setVisible(!folded && !rooms.isEmpty());
+    const bool guild=roomsGuild!="dm";
+    voiceHeader->setVisible(guild);
+    roomHint->setVisible(guild && !folded && !roomHint->text().isEmpty());
+    roomList->setVisible(guild && !folded && !rooms.isEmpty());
     QHash<QString,int> inRoom;
     const auto group=occupants.constFind(roomsGuild);
     if(group!=occupants.cend())for(const auto &person:group.value())++inRoom[person.room];

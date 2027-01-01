@@ -1,8 +1,8 @@
-XisCord-Bot 3.0.4      Void Linux x86_64 glibc
+XisCord-Bot 3.0.5-dm.1      Void Linux x86_64 glibc
 Native Qt 5 and Rust
 
 Sign in with a Discord bot token or use Offline preview without an account.
-Only bots can connect. The client supports server text and voice channels.
+Only bots can connect. The client supports one-to-one bot DMs and server text and voice channels.
 
 1. Prepare a test server
 
@@ -19,7 +19,7 @@ Only bots can connect. The client supports server text and voice channels.
 2. Run XisCord
 
    Close any running XisCord bot client. Extract the entire archive
-   into a fresh directory. Open xiscord-v3 and run as your desktop user.
+   into a fresh directory. Open the extracted folder and run as your desktop user.
 
        ./start-bot --version
        ./start-bot --check
@@ -38,10 +38,23 @@ Only bots can connect. The client supports server text and voice channels.
    save an encrypted token. Select Log In. Drafts stay in memory. Use
    the settings gear or Ctrl+L to sign out.
 
-   Voice works without Message Content. To request ordinary message
+   DMs and voice work without Message Content. To request ordinary server message
    content, first enable Message Content Intent on the bot's developer
    page. Then open the login gear and select Request Message Content
    intent before logging in.
+
+   Select the envelope above your servers to see direct messages sent
+   to the bot while connected. Press Ctrl+N, paste a Discord user ID
+   and choose Open DM. You can also right-click a server message and
+   select Message author. Opening a chat sends no message. Check the
+   recipient in the header before pressing Send.
+
+   The inbox remembers up to 512 conversations for this login. To read
+   earlier history after signing in again, open the DM by user ID.
+   Only contact people who expect a message. Discord may block delivery.
+   Voice stays in its server when you switch to a DM.
+
+   In Offline preview, try user ID 2 to reply to Nora without connecting.
 
    Emoji in messages appear as text labels such as :heart:. Copy text
    and Edit use the original message. Search accepts both forms.
