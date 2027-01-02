@@ -372,6 +372,7 @@ struct VoiceCheck {
         CHECK(chat->channel=="80007" && !chat->rows.isEmpty() && ws.opens==0);
         CHECK(!chat->session->nativeVoiceAvailable() && !chat->live && !chat->poll.isActive());
         CHECK(!v->roomList->isEnabled());
+        if(login.screen()->availableGeometry().width()-20<747)CHECK(chat->compactMode);
         checkIcon(chat->findChild<QPushButton*>("exitPreview"));
         checkIcon(chat->attachmentsButton);
         checkIcon(chat->cancelUpload);
@@ -417,6 +418,7 @@ struct VoiceCheck {
         chat->collapseSection(cat);CHECK(chat->channels->item(2)->isHidden());
         chat->collapseSection(cat);CHECK(!chat->channels->item(2)->isHidden());
         chatPerformance(chat);
+        if(chat->hiddenSide)chat->sidebarToggle->click();
         chat->buttons.value("dm")->click();
         CHECK(chat->channelItems.size()==5 && chat->voice->voiceHeader->isHidden());
         checkIcon(chat->openDirect);
@@ -428,6 +430,8 @@ struct VoiceCheck {
         FixtureGateway::until([&]{return chat->rows.size()==2 && !chat->sending;});
         CHECK(ws.opens==0 && chat->rows.last()["content"]=="See you there!");
         capture(login,"inbox");
+        // Opening the conversation folds the sidebar again on narrow displays.
+        if(chat->hiddenSide)chat->sidebarToggle->click();
         QTemporaryDir draft;
         CHECK(draft.isValid());
         QFile notes(draft.filePath("notes.txt"));
@@ -438,6 +442,7 @@ struct VoiceCheck {
         chat->findText->setText("café");wait();
         CHECK(chat->attachmentsButton->isVisible() && !chat->cancelUpload->isVisible());
         capture(login,"dm-tools");
+        CHECK(chat->middle->isVisible() && chat->findPanel->x()>chat->middle->geometry().right());
         chat->setCompact(true,false);login.resize(640,480);wait();
         CHECK(chat->openDirect->isVisible() && chat->recipientId->width()>90);
         CHECK(close->isVisible() && chat->findText->width()>70);
@@ -1088,9 +1093,9 @@ struct VoiceCheck {
         confirm(seq++);
         std::puts("PASS  Voice setup timeout and push-to-talk across group changes");
         dispatch(seq++,"CHANNEL_UPDATE",{{"id","98"},{"guild_id","10"},{"name","Updated"},{"type",2}});
-        wait(60);CHECK(v->roomList->item(0)->text()=="Updated");
+        FixtureGateway::until([&]{return v->roomList->count()==3 && v->roomList->item(0)->text()=="Updated";});
         dispatch(seq++,"CHANNEL_DELETE",{{"id","98"},{"guild_id","10"}});
-        wait(60);CHECK(v->roomList->count()==2);
+        FixtureGateway::until([&]{return v->roomList->count()==2;});
         CHECK(chat->live && ws.opens==1 && ws.identifies==1);
         QTemporaryDir area;CHECK(area.isValid());
         CHECK(QDir(area.path()).mkdir("docs"));
@@ -1296,6 +1301,7 @@ int main(int argc,char **argv){
     botOptions().remove("uiScale");
     if(originalScale.isNull())qunsetenv("QT_SCALE_FACTOR");else qputenv("QT_SCALE_FACTOR",originalScale);
     qputenv("PULSE_SERVER","unix:"+home.path().toUtf8()+"/no-audio");
+    QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
     QApplication app(argc,argv);
     QTimer::singleShot(60000,&app,[]{
         auto dialog=QApplication::activeModalWidget();

@@ -278,9 +278,13 @@ Window::~Window() {
 void Window::openChat() {
     if(auto panel=findChild<QDialog*>("liveDiagnostics"))panel->close();
     login->hide();
+    const auto bounds=screen()->availableGeometry();
     setMaximumSize(QWIDGETSIZE_MAX,QWIDGETSIZE_MAX);
     setMinimumSize(chatMinimumSize(screen(),false));
     chat=new Chat(this,session,[this]{confirmLogout();});
+    // A scaled desktop can be narrower than the regular sidebar and chat tools.
+    // Use the existing folding layout for this window without saving a preference.
+    if(bounds.width()-20<747)chat->setCompact(true,false);
     auto menu=chat->settings->menu();
     saveAction=new QAction("Save encrypted bot token…",chat);saveAction->setObjectName("saveBot");
     saveAction->setVisible(!session->demo);saveAction->setEnabled(false);menu->insertAction(menu->actions().last(),saveAction);
@@ -288,7 +292,6 @@ void Window::openChat() {
     layoutBox->addWidget(chat);
     setWindowTitle("XisCord V"+QCoreApplication::applicationVersion()+
                    (session->demo?" — Offline preview":" — "+display(session->me)+" · Bot"));
-    auto bounds=screen()->availableGeometry();
     resize(qMin(chat->compactMode?820:1140,bounds.width()-20),qMin(chat->compactMode?540:750,bounds.height()-60));
     move(bounds.center()-rect().center());
     chat->show();

@@ -27,7 +27,9 @@ Only bots can connect. The client supports one-to-one bot DMs and server text an
 
    The check verifies files, TLS, the audio worker and voice addresses
    offline. V3 can unlock encrypted bot tokens from Bot 2, 3 and 4.
-   Use ./start-bot --compact on small screens.
+   Use ./start-bot --compact for a smaller layout. On narrow screens
+   this layout starts automatically without changing your preferences.
+   If the sidebar folds away, use the menu icon at the top left to show it.
 
    Select Offline preview to explore local sample chats. You can send
    local messages and try search. Voice is disabled. Use the exit arrow

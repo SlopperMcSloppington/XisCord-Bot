@@ -97,6 +97,7 @@ int main(int argc,char **argv){
     diagnostics::start(stdout,output.get(),true);
     diagnostics::event(diagnostics::Event::SharedGateway);
     applyInterfaceScale();
+    QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
     QApplication app(argc,argv);
     if(checkRuntime())return 1;
     configure(app);
