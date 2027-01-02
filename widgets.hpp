@@ -9,6 +9,7 @@ QLabel *picture(QString name,int size);
 QToolButton *tool(QString icon,QString title,int size=18);
 QScrollArea *scrolling(QWidget *body);
 QIcon symbolIcon(const QString &name,const QColor &colour=QColor("#bec3ce"));
+QPushButton *symbolButton(const QString &objectName,const QString &icon,const QString &title);
 QPixmap circle(int size,QString name,QString uid,QPixmap source={});
 QIcon dot(QString status);
 QString stamp(QString date);

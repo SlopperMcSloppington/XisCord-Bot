@@ -54,7 +54,8 @@ QToolButton *tool(QString icon,QString title,int size) {
     b->setAccessibleName(title);
     b->setToolTip(title.toHtmlEscaped());
     b->setCursor(Qt::PointingHandCursor);
-    if(!icon.isEmpty()) { b->setIcon(QIcon(asset(icon))); b->setIconSize({size,size}); }
+    b->setIconSize({size,size});
+    if(!icon.isEmpty()) b->setIcon(QIcon(asset(icon)));
     return b;
 }
 QScrollArea *scrolling(QWidget *body) {

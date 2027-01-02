@@ -108,7 +108,15 @@ QPlainTextEdit#composer {background:transparent;padding:4px 1px 3px 1px;color:#f
 QToolButton#sendMessage {background:__ACCENT__;border-radius:7px;}
 QToolButton#sendMessage:hover {background:#6975fa;}
 QToolButton#sendMessage:disabled {background:#50535f;}
-QPushButton#exitPreview {font-size:12px;padding:4px 8px;background:#41454c;border-radius:6px;}
+QPushButton[iconOnly="true"] {padding:1px;border-radius:7px;}
+QPushButton#exitPreview {background:transparent;border-color:transparent;}
+QPushButton#exitPreview:hover {background:#4a4e55;}
+QPushButton#exitPreview:focus {border-color:#afc8ff;}
+QPushButton#openDm:enabled {background:#5865f2;border-color:transparent;}
+QPushButton#openDm:enabled:hover {background:#4752c4;}
+QPushButton#openDm:enabled:focus {border-color:#afc8ff;}
+QPushButton#cancelUpload:hover {background:#ae3749;}
+QPushButton#jumpToLatest {padding:5px 8px;border-radius:14px;font-size:12px;font-weight:bold;}
 QLabel#welcomeTitle {color:#fff;font-size:22px;font-weight:bold;}
 QLabel#welcomeMark {background:#484e58;border-radius:29px;}
 QWidget#find {padding:3px 0px;}

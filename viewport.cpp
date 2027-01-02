@@ -328,7 +328,7 @@ void Chat::goToLoaded(QString mid,bool flash) {
     following=false;
     if(flash) highlight(mid);
     materialize(rows,true,mid);
-    jump->setText("Jump to latest ↓");jump->show();
+    showJump();
     if(!findPanel->isVisible()) QTimer::singleShot(1800,this,[this,mid]{
         if(highlighted==mid && !findPanel->isVisible()) highlight({});
     });
@@ -346,7 +346,7 @@ void Chat::jumpTo(QString mid) {
         }
         status();
         following=false;detached=true;older=true;
-        jump->setText("Jump to latest ↓");jump->show();
+        showJump();
         highlight(mid);
         materialize(batch,false,mid);
         QTimer::singleShot(1800,this,[this,mid]{

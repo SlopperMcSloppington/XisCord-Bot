@@ -21,9 +21,9 @@ void Chat::setupDirect(QBoxLayout *side) {
     recipientId->setToolTip("Paste a user ID to open an existing or new conversation. No message is sent.");
     recipientId->setMinimumWidth(35);
     recipientId->setMaxLength(64);
-    openDirect=new QPushButton("Open DM");
-    openDirect->setObjectName("openDm");
-    openDirect->setAutoDefault(false);
+    openDirect=symbolButton("openDm","openDm","Open DM");
+    openDirect->setToolTip("Open a direct message · Enter");
+    openDirect->setFixedSize(34,32);
     row->addWidget(recipientId,1);
     row->addWidget(openDirect);
     connect(openDirect,&QPushButton::clicked,this,[this]{openDm(recipientId->text().trimmed());});

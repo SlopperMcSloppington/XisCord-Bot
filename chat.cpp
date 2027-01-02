@@ -86,8 +86,8 @@ Chat::Chat(QWidget *owner,Session *client,std::function<void()> logout):
     topicLabel->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     head->addWidget(topicLabel,1);
     if(session->demo){
-        auto back=new QPushButton("Exit preview");
-        back->setObjectName("exitPreview");
+        auto back=symbolButton("exitPreview","exit","Exit preview");
+        back->setToolTip("Exit preview · Ctrl+L");
         connect(back,&QPushButton::clicked,this,logout);head->addWidget(back);
     }
     auto action=[head](QString icon,QString tip){
@@ -115,10 +115,9 @@ Chat::Chat(QWidget *owner,Session *client,std::function<void()> logout):
     checkLogin->setToolTip("Check this account once without retrying the call (F5)");
     connect(checkLogin,&QPushButton::clicked,this,&Chat::manualRefresh);
     feedback->addWidget(checkLogin,0,Qt::AlignRight);
-    retrySend=new QPushButton("Retry send");
+    retrySend=symbolButton("retrySend","refresh","Retry send");
     retrySend->setToolTip("Retry the unchanged message in this conversation");
-    retrySend->setObjectName("retrySend");retrySend->hide();
-    retrySend->setAutoDefault(false);
+    retrySend->hide();
     connect(retrySend,&QPushButton::clicked,this,[this]{attemptSend(true);});
     feedback->addWidget(retrySend,0,Qt::AlignRight);
     main->addLayout(feedback);
@@ -144,11 +143,15 @@ Chat::Chat(QWidget *owner,Session *client,std::function<void()> logout):
     emptyTitle->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     intro->addWidget(emptyTitle);intro->addWidget(emptyNote);
     main->addWidget(emptyPanel);emptyPanel->hide();
-    jump=new QPushButton("New messages ↓");
-    jump->setFocusPolicy(Qt::NoFocus);
+    jump=new QPushButton;
+    jump->setObjectName("jumpToLatest");
+    jump->setIcon(symbolIcon("latest",Qt::white));jump->setIconSize({18,18});
+    jump->setCursor(Qt::PointingHandCursor);
+    jump->setFocusPolicy(Qt::TabFocus);
     connect(jump,&QPushButton::clicked,this,&Chat::bottom);
     jump->hide();
-    main->addWidget(jump);
+    auto jumpRow=box(nullptr,true,{0,2,12,0});
+    jumpRow->addWidget(jump,0,Qt::AlignRight);main->addLayout(jumpRow);
     context=label({},"note",true);
     context->setContentsMargins(38,4,10,0);
     context->hide();
@@ -157,12 +160,12 @@ Chat::Chat(QWidget *owner,Session *client,std::function<void()> logout):
     attachmentThumbnail->hide();
     attached->addWidget(attachmentThumbnail);
     attached->addWidget(context,1);
-    attachmentsButton=tool({},"Review or remove attachments");
-    attachmentsButton->setText("Files…");attachmentsButton->setFixedWidth(64);attachmentsButton->hide();
+    attachmentsButton=tool({},"Review or remove attachments",20);
+    attachmentsButton->setIcon(symbolIcon("paperclip"));attachmentsButton->hide();
     connect(attachmentsButton,&QToolButton::clicked,this,&Chat::attachmentMenu);
     attached->addWidget(attachmentsButton);
     progress=new QProgressBar;progress->setFixedHeight(19);progress->setMaximumWidth(220);progress->hide();
-    cancelUpload=new QPushButton("Cancel upload");cancelUpload->hide();
+    cancelUpload=symbolButton("cancelUpload","close","Cancel upload");cancelUpload->hide();
     connect(cancelUpload,&QPushButton::clicked,this,[this]{auto job=jobs.value(channel);if(job) job->cancel();});
     attached->addWidget(progress);attached->addWidget(cancelUpload);
     main->addLayout(attached);
@@ -484,7 +487,7 @@ void Chat::leaveChannel() {
     sending=false;showTransfer();
     selectedMentions.clear();
     editor->clear();cancel();enable(false);
-    jump->hide();jump->setText("New messages ↓");
+    jump->hide();
     render({});
 }
 void Chat::chooseServer(QString sid,QString requested) {

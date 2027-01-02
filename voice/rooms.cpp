@@ -5,7 +5,7 @@
 #include <algorithm>
 
 namespace {
-enum { Room=Qt::UserRole, Guild, Person, Badge, Current, Talking, Silent };
+enum { Room=Qt::UserRole, Guild, Person, Badge, Current, Talking, Silent, RoomAction };
 // A room is an explicit action. Keyboard navigation on its own must never
 // connect the microphone or change the current text channel.
 class VoiceRow final:public QStyledItemDelegate {
@@ -44,7 +44,12 @@ public:
                 symbolIcon("mute").paint(p,QRect(right-15,y-8,16,16));right-=21;
             }
         }
-        if(!tag.isEmpty()){
+        const auto action=m.data(RoomAction).toString();
+        if(!action.isEmpty()){
+            const auto ink=action=="joinVoice"?QColor("#82e4b7"):QColor("#b6c3ff");
+            symbolIcon(action,over?QColor(Qt::white):ink).paint(p,QRect(right-17,y-9,18,18));
+            right-=23;
+        }else if(!tag.isEmpty()){
             auto f=font;f.setPixelSize(11);f.setBold(false);p->setFont(f);
             int width=QFontMetrics(f).horizontalAdvance(tag)+12;
             QRect b(right-width,y-9,width,18);
@@ -211,9 +216,15 @@ void VoiceController::refreshRooms(){
         const int count=active?members.size():inRoom.value(r.channel);
         auto tag=r.limit?QString("%1 / %2").arg(count).arg(r.limit):count?QString::number(count):QString();
         if(active)tag=phase==Phase::Joining?"…":QString::number(count);
-        else if(!preview && canJoin && tag.isEmpty())tag=phase==Phase::Idle||phase==Phase::Failed?"Join":"Move";
+        // Keep occupancy and capacity visible. Empty rooms have space for an action.
+        const bool moving=phase!=Phase::Idle && phase!=Phase::Failed;
+        const bool available=canJoin && !preview && (!moving || requested);
+        const bool willMute=joinMuted || (moving && (muted || blocked || deaf));
+        const QString action=available && !active && tag.isEmpty()
+            ? (moving?"moveVoice":"joinVoice") : QString();
         const auto tip=preview?"Voice is unavailable offline":active?"View participants and adjust volume":
-            (QString("Join ")+r.name+(push?" · Hold F8 to talk":joinMuted?" · Muted":" · Mic on when ready"));
+            !available?"Voice unavailable":
+            (QString(moving?"Move to ":"Join ")+r.name+(push?" · Hold F8 to talk":willMute?" · Muted":" · Mic on when ready"));
         auto set=[&](QListWidgetItem *item,QString name,QString uid,QString badge,bool silent,int h){
             if(uid==currentPeer && r.channel==currentId)highlight=n;
             ++n;height+=h;
@@ -221,7 +232,8 @@ void VoiceController::refreshRooms(){
             item->setData(Person,uid);item->setData(Badge,badge);item->setData(Current,active);
             item->setData(Silent,silent);item->setData(Talking,!uid.isEmpty()&&speaking.contains(uid));
             chat->media->listAvatar(item,uid,name,participantPhoto(uid));
-            item->setData(Qt::AccessibleTextRole,uid.isEmpty()?name+" · "+tip:name);
+            item->setData(RoomAction,uid.isEmpty()?action:QString());
+            item->setData(Qt::AccessibleTextRole,uid.isEmpty()?(available&&!active?tip:name+" · "+tip):name);
             item->setToolTip(tip.toHtmlEscaped());item->setSizeHint({0,h});
         };
         set(row,r.name,{},tag,false,compact?27:35);

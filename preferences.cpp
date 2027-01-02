@@ -153,7 +153,7 @@ void Chat::setLowMemory(bool enabled) {
         if(!following && !ids.isEmpty()) {
             for(int i=0;i<next.size();++i) if(id(next[i])==ids.first()) {start=qBound(0,i-8,start);break;}
         }
-        if(start+rowLimit()<next.size()) {detached=true;jump->setText("Jump to latest ↓");jump->show();}
+        if(start+rowLimit()<next.size()) {detached=true;showJump();}
         if(start>0) older=true;
         next=next.mid(start,rowLimit());
     }
@@ -170,7 +170,8 @@ void Chat::setupFind(QBoxLayout *layout) {
     findCount=label({},"hint");
     row->addWidget(findText,1);row->addWidget(findCount);
     auto prev=tool({},"Previous result"),next=tool({},"Next result"),close=tool({},"Close search");
-    prev->setText("↑");next->setText("↓");close->setText("×");
+    prev->setIcon(symbolIcon("up"));next->setIcon(symbolIcon("down"));close->setIcon(symbolIcon("close"));
+    next->setToolTip("Next result · Enter");close->setToolTip("Close search · Esc");
     for(auto b:{prev,next,close}) row->addWidget(b);
     layout->addWidget(findPanel);findPanel->hide();
     auto hide=[this]{findPanel->hide();searchLines.clear();highlight({});editor->setFocus();};

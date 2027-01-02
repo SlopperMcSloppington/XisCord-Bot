@@ -70,7 +70,8 @@ VoiceController::VoiceController(Chat *view,QBoxLayout *side,QBoxLayout *main,QM
     peopleButton->setIcon(symbolIcon("people"));peopleButton->setFixedWidth(55);
     connect(peopleButton,&QPushButton::clicked,this,&VoiceController::showPeople);
     controls->addWidget(peopleButton);
-    again=action("retryVoice","Retry");again->setText("Retry");again->setFixedWidth(52);
+    again=action("retryVoice","Retry voice with microphone muted");
+    again->setIcon(symbolIcon("refresh"));
     controls->addWidget(again);
     verifyButton=new QPushButton("Verify voice…");
     verifyButton->setObjectName("verifyVoice");
@@ -80,7 +81,6 @@ VoiceController::VoiceController(Chat *view,QBoxLayout *side,QBoxLayout *main,QM
     side->addWidget(strip);
     refreshRooms();
     connect(hangup,&QPushButton::clicked,this,[this]{end();});
-    again->setToolTip("Retry with microphone muted");
     connect(again,&QPushButton::clicked,this,[this]{if(phase==Phase::Failed)begin(target,true,deaf);});
     holdPulse.setInterval(200);
     connect(&holdPulse,&QTimer::timeout,this,[this]{

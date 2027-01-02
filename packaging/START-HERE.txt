@@ -1,4 +1,4 @@
-XisCord-Bot 3.0.5-dm.3      Void Linux x86_64 glibc
+XisCord-Bot 3.0.5-dm.4      Void Linux x86_64 glibc
 Native Qt 5 and Rust
 
 Sign in with a Discord bot token or use Offline preview without an account.
@@ -30,8 +30,9 @@ Only bots can connect. The client supports one-to-one bot DMs and server text an
    Use ./start-bot --compact on small screens.
 
    Select Offline preview to explore local sample chats. You can send
-   local messages and try search. Voice is disabled. Exit preview takes
-   you back to the login screen.
+   local messages and try search. Voice is disabled. Use the exit arrow
+   beside the pin or press Ctrl+L to return to the login screen.
+   Hover over an icon to see its action and any keyboard shortcut.
 
    Paste a bot token into the masked field. The optional "Bot " prefix
    is accepted. Select Remember this bot on this device if you want to
@@ -45,7 +46,8 @@ Only bots can connect. The client supports one-to-one bot DMs and server text an
 
    Select the envelope above your servers to see direct messages sent
    to the bot while connected. Press Ctrl+N, paste a Discord user ID
-   and choose Open DM. You can also right-click a server message and
+   and press Enter or click the speech bubble with a plus sign.
+   You can also right-click a server message and
    select Message author. Opening a chat sends no message. Check the
    recipient in the header before pressing Send.
 
@@ -62,6 +64,8 @@ Only bots can connect. The client supports one-to-one bot DMs and server text an
    GIFs play once on click for up to 15 seconds. Large animations may
    be skipped to keep the client responsive.
 
+   Use the plus button to attach a file and the paperclip to review
+   or remove files. The cross beside the progress bar cancels an upload.
    Select files without symbolic links in the path. A preview, upload and
    retry all use the copy made at selection. Remove and reattach a file
    to send later edits. The limit is 10 MiB per message and 40 MiB
@@ -111,8 +115,10 @@ Only bots can connect. The client supports one-to-one bot DMs and server text an
    yourself. Headphones help prevent feedback. In XisCord select the same
    server. When the connection is live, click the room under Voice
    Channels below the text channels. Your text chat stays open. To
-   move, select another room. The client waits for the previous leave
-   to be confirmed before joining the new one.
+   move, select another room. Empty rooms show a phone to join or two
+   arrows to switch rooms. A number shows occupancy or capacity instead.
+   The client waits for the previous leave to be confirmed before
+   joining the new room.
    If the server list is empty after installing the bot, use Settings
    → Reload server list.
 
@@ -126,7 +132,8 @@ Only bots can connect. The client supports one-to-one bot DMs and server text an
    Your microphone turns on by default when audio starts. You can mute
    while joining or waiting. To start muted, enable Join muted for this
    session in Voice settings. Push-to-talk starts muted and stays enabled
-   for that bot after a restart. Retry starts muted and preserves deafen.
+   for that bot after a restart. The circular arrow in the call bar
+   retries a failed call with the microphone muted and preserves deafen.
    Minimising during a room change keeps the next room muted.
 
    For independent identity checks, open Voice settings before joining

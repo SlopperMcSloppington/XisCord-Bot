@@ -107,7 +107,7 @@ void Chat::requestPage(bool full) {
                 divider=str(count->first);
             }
             activity.remember(channel.toStdString(),latest.toStdString());
-            jump->hide();jump->setText("New messages ↓");
+            jump->hide();
             enable(true);
             status(failures.contains(channel)?failures.take(channel):QString());
             if(!restorePlace(batch)) {render(batch);markRead();}
@@ -121,6 +121,13 @@ void Chat::requestPage(bool full) {
         updateConnection();schedule();
         if(again || (live && session->sharedGateway() && !full && data.size()>=xc::page_size && !batch.isEmpty())) nudge();
     });
+}
+void Chat::showJump(bool unread) {
+    // Keep the unread notification visible even when the action is icon-only.
+    const QString title=unread?"New messages · Jump to latest":"Jump to latest";
+    jump->setAccessibleName(title);jump->setToolTip(title);
+    jump->setText(unread?"New messages":"");
+    jump->show();
 }
 void Chat::bottom() {
     places.erase(channel.toStdString());
@@ -141,10 +148,10 @@ void Chat::addMessages(Rows batch) {
         batch.erase(std::remove_if(batch.begin(),batch.end(),[&](const Obj &m){return existing.contains(id(m));}),batch.end());
         if(batch.isEmpty()) return;
     }
-    if(!following) {jump->setText("New messages ↓");jump->show();}
     if(detached || (!following && batch.size()+rows.size()>limit)) {
-        detached=true;jump->setText("Jump to latest ↓");return;
+        detached=true;showJump();return;
     }
+    if(!following)showJump(true);
     // An ordered append keeps every existing visible row and its predecessor
     // intact. Reuse the scrolling path instead of diffing two entire pages.
     // Use the full merge for overlapping IDs and cuts into the painted range.
@@ -209,7 +216,7 @@ void Chat::loadOlder() {
         int limit=rowLimit();
         if(next.size()>limit) {
             next.resize(limit);detached=true;
-            jump->setText("Jump to latest ↓");jump->show();
+            showJump();
         }
         render(next,true);
     });
@@ -243,7 +250,7 @@ void Chat::loadNewer() {
         if(next.size()>limit) {next.remove(0,next.size()-limit);older=true;}
         following=false;
         render(std::move(next),true);
-        jump->setText("Jump to latest ↓");jump->show();
+        showJump();
     });
 }
 

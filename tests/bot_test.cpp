@@ -24,6 +24,16 @@ static void capture(QWidget &view,const char *name){
     const auto path=qEnvironmentVariable("XC_SHOTS");
     if(!path.isEmpty())CHECK(view.grab().save(path+"/"+name+".png"));
 }
+static void checkIcon(const QAbstractButton *button){
+    CHECK(button && button->text().isEmpty() && !button->accessibleName().isEmpty());
+    CHECK(!button->toolTip().isEmpty() && !button->icon().isNull());
+    // An unknown symbol still creates a valid but completely transparent pixmap.
+    const auto image=button->icon().pixmap(button->iconSize()).toImage();
+    int visible=0;
+    for(int y=0;y<image.height();++y)for(int x=0;x<image.width();++x)
+        if(qAlpha(image.pixel(x,y))>96)++visible;
+    CHECK(visible>8);
+}
 struct StoreCheck {
     static void until(std::function<bool()> ok){
         for(int i=0;i<700&&!ok();++i)wait(10);
@@ -362,12 +372,33 @@ struct VoiceCheck {
         CHECK(chat->channel=="80007" && !chat->rows.isEmpty() && ws.opens==0);
         CHECK(!chat->session->nativeVoiceAvailable() && !chat->live && !chat->poll.isActive());
         CHECK(!v->roomList->isEnabled());
+        checkIcon(chat->findChild<QPushButton*>("exitPreview"));
+        checkIcon(chat->attachmentsButton);
+        checkIcon(chat->cancelUpload);
+        checkIcon(chat->retrySend);
         capture(login,"preview");
         v->chooseRoom(v->roomList->item(0));
         CHECK(!v->requested && !v->worker && !v->enabled && ws.opens==0);
         chat->findChild<QToolButton*>("searchChat")->click();wait();
         CHECK(chat->findPanel->isVisible());
         chat->findText->setText("a");wait();
+        auto findButton=[chat](const QString &name)->QToolButton*{
+            for(auto b:chat->findPanel->findChildren<QToolButton*>())
+                if(b->accessibleName()==name)return b;
+            return nullptr;
+        };
+        auto previous=findButton("Previous result"),next=findButton("Next result"),close=findButton("Close search");
+        checkIcon(previous);checkIcon(next);checkIcon(close);
+        CHECK(chat->matches.size()>1);
+        next->click();CHECK(chat->matchPosition==1);
+        previous->click();CHECK(chat->matchPosition==0);
+        checkIcon(chat->jump);
+        capture(login,"search");
+        chat->showJump(true);
+        CHECK(chat->jump->text()=="New messages" && chat->jump->accessibleName().contains("New messages"));
+        chat->jump->click();CHECK(chat->jump->isHidden() && chat->following);
+        close->click();CHECK(chat->findPanel->isHidden());
+        chat->findChild<QToolButton*>("searchChat")->click();
         chat->channels->setCurrentItem(chat->channelItems.value("80001"));wait();
         CHECK(!chat->findPanel->isVisible() && chat->emptyPanel->isVisible());
         const QString source="Test ❤️ message <:party_blob:123> end";
@@ -388,6 +419,7 @@ struct VoiceCheck {
         chatPerformance(chat);
         chat->buttons.value("dm")->click();
         CHECK(chat->channelItems.size()==5 && chat->voice->voiceHeader->isHidden());
+        checkIcon(chat->openDirect);
         chat->recipientId->setText("2");chat->openDirect->click();
         FixtureGateway::until([&]{return chat->channel=="20" && chat->editor->isEnabled();});
         CHECK(chat->rows.size()==1 && chat->heading->text()=="Nora" && ws.opens==0);
@@ -396,6 +428,21 @@ struct VoiceCheck {
         FixtureGateway::until([&]{return chat->rows.size()==2 && !chat->sending;});
         CHECK(ws.opens==0 && chat->rows.last()["content"]=="See you there!");
         capture(login,"inbox");
+        QTemporaryDir draft;
+        CHECK(draft.isValid());
+        QFile notes(draft.filePath("notes.txt"));
+        CHECK(notes.open(QIODevice::WriteOnly) && notes.write("draft")==5);
+        notes.close();
+        chat->chooseFiles({notes.fileName()});
+        chat->findChild<QToolButton*>("searchChat")->click();
+        chat->findText->setText("café");wait();
+        CHECK(chat->attachmentsButton->isVisible() && !chat->cancelUpload->isVisible());
+        capture(login,"dm-tools");
+        chat->setCompact(true,false);login.resize(640,480);wait();
+        CHECK(chat->openDirect->isVisible() && chat->recipientId->width()>90);
+        CHECK(close->isVisible() && chat->findText->width()>70);
+        capture(login,"dm-compact");
+        chat->cancel();CHECK(chat->attachmentsButton->isHidden() && chat->files.isEmpty());
         chat->findChild<QPushButton*>("exitPreview")->click();wait();
         CHECK(!login.session && !login.chat && login.token->isVisible() && ws.opens==0);
         std::puts("PASS  V2 login and isolated offline preview, navigation and local send");
@@ -725,10 +772,14 @@ struct VoiceCheck {
         };
         dispatch(2,"CALL_CREATE",{{"channel_id","20"},{"ringing",Array{"1"}}});wait();
         CHECK(v->phase==P::Idle && v->roomList->count()==3 && ws.states.isEmpty());
+        CHECK(v->roomList->item(0)->toolTip().startsWith("Join "));
+        CHECK(v->roomList->item(0)->data(Qt::AccessibleTextRole).toString().startsWith("Join "));
+        checkIcon(v->again);
         CHECK(v->roomList->parentWidget()==chat->middle);
         CHECK(v->roomList->y()>chat->channels->y() && v->roomList->isVisible());
         v->button->click();wait();CHECK(!v->roomList->isVisible());
         v->button->click();wait();CHECK(v->roomList->isVisible());
+        capture(window,"join-voice");
         v->snapshot({{"id","10"},{"voice_states",Array{
             Obj{{"channel_id","99"},{"user_id","31"}}
         }},{"members",Array{
@@ -793,6 +844,8 @@ struct VoiceCheck {
         v->receiveWorker("speaking 31");v->receiveWorker("ping 21");wait();
         CHECK(v->strip->isVisible() && v->strip->parentWidget()==chat->middle);
         CHECK(v->labelTop->text()=="Voice connected" && v->roomList->count()==5);
+        CHECK(v->roomList->item(0)->toolTip().startsWith("Move to "));
+        CHECK(v->roomList->item(0)->data(Qt::AccessibleTextRole).toString().startsWith("Move to "));
         capture(window,"voice");
         chat->buttons.value("dm")->click();wait();
         CHECK(chat->server=="dm" && v->voiceHeader->isHidden() && v->strip->isVisible());

@@ -196,6 +196,7 @@ public:
     QListWidget *channels;
     QToolButton *attach,*smile,*settings;
     QPushButton *jump;
+    void showJump(bool unread=false);
     Composer *editor;
     QScrollBar *bar() const {return thread->verticalScrollBar();}
     void status(QString s={});

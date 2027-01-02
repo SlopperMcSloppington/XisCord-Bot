@@ -55,8 +55,8 @@ QWidget *Chat::message(const Obj &m,bool compact,bool unread) {
         if(validId(refId) && room==channel) {
             ref->jump=[this,refId]{jumpTo(refId);};
             ref->setToolTip("Jump to original message");
-            auto arrow=tool({},"Jump to original message",14);
-            arrow->setText("↗");
+            auto arrow=tool({},"Jump to original message",16);
+            arrow->setIcon(symbolIcon("original"));
             connect(arrow,&QToolButton::clicked,widget,[this,refId]{jumpTo(refId);});
             quote->addWidget(ref,1);
             quote->addWidget(arrow);

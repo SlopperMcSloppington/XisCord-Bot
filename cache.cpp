@@ -24,7 +24,7 @@ void Chat::displayAt(const Rows &page,const ReadingPlace &place) {
     following=false;
     detached=!page.isEmpty() && earlier(id(page.last()),latest);
     places.erase(channel.toStdString());
-    jump->setText("Jump to latest ↓");jump->show();
+    showJump();
     materialize(page,false,place.message,place.offset);
 }
 static bool containsMessage(const Rows &page,QString mid) {
@@ -109,7 +109,7 @@ void Chat::updateBudget() {
             begin=qBound(0,i-8,begin);break;
         }
     }
-    if(begin+limit<rows.size()) {detached=true;jump->setText("Jump to latest ↓");jump->show();}
+    if(begin+limit<rows.size()) {detached=true;showJump();}
     if(begin>0) older=true;
     render(rows.mid(begin,limit),!following);
 }

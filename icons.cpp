@@ -1,6 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "widgets.hpp"
 
+QPushButton *symbolButton(const QString &objectName,const QString &icon,const QString &title){
+    auto b=new QPushButton;
+    b->setObjectName(objectName);
+    b->setProperty("iconOnly",true);
+    b->setAutoDefault(false);
+    b->setAccessibleName(title);
+    b->setToolTip(title);
+    b->setCursor(Qt::PointingHandCursor);
+    b->setFixedSize(30,30);
+    b->setIconSize({20,20});
+    b->setIcon(symbolIcon(icon,QColor("#e4e8f1")));
+    return b;
+}
+
 // A single stroke grid keeps controls legible at both sidebar sizes.
 QIcon symbolIcon(const QString &name,const QColor &ink){
     const auto key="xc-line/"+name+ink.name();
@@ -21,6 +35,28 @@ QIcon symbolIcon(const QString &name,const QColor &ink){
     }else if(name=="inbox"){
         p.drawRoundedRect(QRectF(3,5,18,14),3,3);
         path({{4,7},{12,13},{20,7}});
+    }else if(name=="openDm"){
+        QPainterPath bubble;
+        bubble.moveTo(6,4);bubble.lineTo(18,4);bubble.quadTo(21,4,21,7);
+        bubble.lineTo(21,15);bubble.quadTo(21,18,18,18);
+        bubble.lineTo(11,18);bubble.lineTo(6,21);bubble.lineTo(6,18);
+        bubble.quadTo(3,18,3,15);bubble.lineTo(3,7);bubble.quadTo(3,4,6,4);
+        p.drawPath(bubble);
+        line(9,11,15,11);line(12,8,12,14);
+    }else if(name=="exit"){
+        path({{10,4},{4,4},{4,20},{10,20}});
+        line(9,12,21,12);path({{16,7},{21,12},{16,17}});
+    }else if(name=="paperclip"){
+        QPainterPath clip;
+        clip.moveTo(20.5,10);clip.lineTo(11.6,18.9);
+        clip.cubicTo(6.2,24.3,-1.5,16.6,3.9,11.2);
+        clip.lineTo(12,3.1);clip.cubicTo(15.8,-0.7,21,4.5,17.2,8.3);
+        clip.lineTo(9,16.5);clip.cubicTo(7.2,18.3,5,16.1,6.8,14.3);
+        clip.lineTo(14,7.1);p.drawPath(clip);
+    }else if(name=="original"){
+        line(5,19,19,5);path({{8,5},{19,5},{19,16}});
+    }else if(name=="latest"){
+        line(12,4,12,16);path({{6,10},{12,16},{18,10}});line(5,20,19,20);
     }else if(name=="hash"){
         line(9,3,6,21);line(18,3,15,21);line(4,9,21,9);line(3,15,20,15);
     }else if(name=="pin"){
@@ -41,9 +77,20 @@ QIcon symbolIcon(const QString &name,const QColor &ink){
         path({{3,9},{7,9},{12,5},{12,19},{7,15},{3,15},{3,9}});
         p.drawArc(QRectF(9,7,8,10),-53*16,106*16);
         p.drawArc(QRectF(7,3,14,18),-50*16,100*16);
-    }else if(name=="down"||name=="right"){
+    }else if(name=="down"||name=="up"||name=="right"){
         if(name=="right")path({{9,6},{15,12},{9,18}});
+        else if(name=="up")path({{6,15},{12,9},{18,15}});
         else path({{6,9},{12,15},{18,9}});
+    }else if(name=="joinVoice"){
+        QPainterPath phone;phone.moveTo(4,3);phone.lineTo(8,3);
+        phone.lineTo(10,8);phone.lineTo(7.5,10.5);
+        phone.quadTo(9,14,13.5,16.5);phone.lineTo(16,14);phone.lineTo(21,16);
+        phone.lineTo(21,20);phone.quadTo(21,22,17,21);
+        phone.cubicTo(11,20,4,13,3,7);phone.quadTo(2,3,4,3);
+        p.fillPath(phone,ink);p.drawPath(phone);
+    }else if(name=="moveVoice"){
+        line(4,8,20,8);path({{16,4},{20,8},{16,12}});
+        line(20,16,4,16);path({{8,12},{4,16},{8,20}});
     }else if(name=="mic"||name=="mute"){
         p.drawRoundedRect(QRectF(9,2,6,12),3,3);
         p.drawArc(QRectF(5,4,14,14),180*16,180*16);

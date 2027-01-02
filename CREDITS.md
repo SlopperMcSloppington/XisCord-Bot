@@ -1,6 +1,6 @@
 # XisCord-Bot credits
 
-XisCord 3.0.5-dm.3 builds on the XisCord Linux 2.0 bot client (Bot 4). The XisCord contributors updated the sign-in screen, channel list, voice controls and local preview on 29 December 2026.
+XisCord 3.0.5-dm.4 builds on the XisCord Linux 2.0 bot client (Bot 4). The XisCord contributors updated the sign-in screen, channel list, voice controls and local preview on 29 December 2026.
 
 ## Original project, references and voice libraries
 

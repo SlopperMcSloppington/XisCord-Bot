@@ -2118,7 +2118,7 @@ dependencies = [
 
 [[package]]
 name = "xiscord_audio"
-version = "3.0.5-dm.3"
+version = "3.0.5-dm.4"
 dependencies = [
  "chacha20poly1305",
  "davey",
