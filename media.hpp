@@ -66,7 +66,12 @@ class Media final : public QObject {
 public:
     Media(QScrollArea *area,Session *session,QObject *parent);
     QPointer<Tile> playing;
-    QMovie *movie=nullptr;
+private:
+    struct GifRun;
+    std::shared_ptr<GifRun> movie;
+    QThreadPool gifWorker;
+    void cancelGif();
+public:
     bool conserving=false,economy=false,compact=false;
     QSize previewBounds() const;
     int budget=160;

@@ -43,7 +43,8 @@ Result response(int status, bool transport_ok, bool ready, bool has_json,
 int retry_ms(int previous);
 std::string page_route(View channel, View cursor, bool older, int limit);
 const char* still_format(View bytes);
-int gif_frames(View bytes);
+// A single finite pass. Delays (milliseconds) are sanitized before decoding.
+std::vector<int> gif_delays(View bytes);
 
 // Bound every session cache. A write refreshes the eviction order. Reads are
 // side-effect free, so repeatedly painting a visible row cannot reorder checks.

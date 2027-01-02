@@ -1,4 +1,4 @@
-XisCord-Bot 3.0.5-dm.1      Void Linux x86_64 glibc
+XisCord-Bot 3.0.5-dm.2      Void Linux x86_64 glibc
 Native Qt 5 and Rust
 
 Sign in with a Discord bot token or use Offline preview without an account.
@@ -59,6 +59,9 @@ Only bots can connect. The client supports one-to-one bot DMs and server text an
    Emoji in messages appear as text labels such as :heart:. Copy text
    and Edit use the original message. Search accepts both forms.
 
+   GIFs play once on click for up to 15 seconds. Large animations may
+   be skipped to keep the client responsive.
+
    Select files without symbolic links in the path. A preview, upload and
    retry all use the copy made at selection. Remove and reattach a file
    to send later edits. The limit is 10 MiB per message and 40 MiB
@@ -113,8 +116,21 @@ Only bots can connect. The client supports one-to-one bot DMs and server text an
    If the server list is empty after installing the bot, use Settings
    → Reload server list.
 
-   Manual joins start unmuted. The microphone opens when encrypted
-   audio is ready with another participant. You can press Mute while
+   Click Verify voice below the call controls. Check the participants
+   and compare the call privacy code outside Discord. For each person,
+   get the 45 digits shown when they right-click the bot in their call
+   and choose View Verification Code. If you are testing alone with a
+   second device, read the code there. Enter those digits in XisCord.
+   Leave the call if anyone is unexpected or the codes do not match.
+   If a client cannot display the code, audio stays off.
+
+   Each group change needs fresh verification. Never use a code from an
+   untrusted chat. The Gateway membership list alone cannot authenticate
+   the people you intend to call. XisCord does not store verification
+   codes or send them to Discord.
+
+   On manual joins, the microphone opens after the last successful
+   check unless you have muted it. You can press Mute while
    joining or waiting. To start muted instead, turn on Join muted for
    this session in Voice settings. Push-to-talk also starts muted and
    stays enabled for that bot after a restart. Retry starts muted and
@@ -122,7 +138,8 @@ Only bots can connect. The client supports one-to-one bot DMs and server text an
    keeps the next room muted until you unmute.
 
    When another participant is present, voice encryption has 15 seconds
-   to finish setup or recover. Use Retry if it times out. A bot alone
+   to finish setup or recover. Manual verification has no time limit.
+   Use Retry if setup times out. A bot alone
    in a channel can wait indefinitely. In push-to-talk mode, release
    and press F8 again after encryption restarts.
 
@@ -133,10 +150,12 @@ Only bots can connect. The client supports one-to-one bot DMs and server text an
    XisCord stores push-to-talk and the interface scale in options.ini
    alongside its private logs. Scale changes apply on restart. An existing
    QT_SCALE_FACTOR setting takes priority. Join muted remains session-only.
+   Use a private state directory with mode 0700 and files with mode 0600.
+   XisCord refuses symlinked paths and unsafe shared writable parents.
 
    To test a rejoin, leave the bot in the channel, disconnect the other
    participant, then return. The bot should wait in the same room. When
-   encryption is ready again it resumes with your previous mute choice.
+   you verify again, audio resumes with your previous mute choice.
    Check audio in both directions. Select a participant in the channel
    or use the people button to change their local volume. The call
    controls above the bot profile include mute, deafen and a red
@@ -172,7 +191,7 @@ Only bots can connect. The client supports one-to-one bot DMs and server text an
    voice-websocket               The secure voice connection opened.
    voice-udp-ready               UDP discovery completed.
    voice-transport               Media transport was negotiated.
-   voice-ready                   Encrypted audio is ready.
+   voice-ready                   Voice participants verified.
    voice-securing                Audio paused during a participant change.
    voice-group-reset             A new voice group was requested.
    voice-group-retry             The bot sent a fresh key package.

@@ -26,7 +26,7 @@ else ifneq ($(MAKECMDGOALS),check-native)
 $(error XisCord Bot needs libsoup 3 development files)
 endif
 CORE = native/upload.cpp native/emoji.cpp native/protocol.cpp native/activity.cpp native/media.cpp
-SOURCES = native/botstore.cpp native/keyring.cpp diagnostics.cpp voice/controller.cpp voice/rooms.cpp voice/view.cpp icons.cpp voice/devices.cpp voice/controls.cpp $(CORE) client.cpp demo.cpp widgets.cpp media.cpp desktop.cpp activity.cpp direct.cpp chat.cpp messages.cpp timeline.cpp window.cpp gateway.cpp preferences.cpp viewport.cpp formatting.cpp clips.cpp compose.cpp extras.cpp system.cpp cache.cpp compact.cpp originals.cpp
+SOURCES = state.cpp native/botstore.cpp native/keyring.cpp diagnostics.cpp voice/controller.cpp voice/verification.cpp voice/rooms.cpp voice/view.cpp icons.cpp voice/devices.cpp voice/controls.cpp $(CORE) client.cpp demo.cpp widgets.cpp media.cpp desktop.cpp activity.cpp direct.cpp chat.cpp messages.cpp timeline.cpp window.cpp gateway.cpp preferences.cpp viewport.cpp formatting.cpp clips.cpp compose.cpp extras.cpp system.cpp cache.cpp compact.cpp originals.cpp
 OBJECTS = $(SOURCES:%.cpp=build/%.o)
 DOCS = README.md CREDITS.md LICENSE THIRD-PARTY.txt
 DATA = assets sounds theme.qss xiscord.svg check.svg emoji.txt demo.json
@@ -42,7 +42,7 @@ bot: build/bot/xiscord-bot build/bot/xiscord-bot-audio
 build/bot/xiscord-bot-audio: $(wildcard $(RUSTDIR)/src/*.rs) $(RUSTDIR)/Cargo.toml $(RUSTDIR)/Cargo.lock
 	cd $(RUSTDIR) && $(CARGO) build --release --locked
 	install -Dm755 $(RUSTBIN) $@
-	@test "$$($@ --check)" = xiscord-3-guild-audio-v2
+	@test "$$($@ --check)" = xiscord-3-guild-audio-v3
 build/bot/xiscord-bot: $(OBJECTS) build/main.o
 	@mkdir -p $(@D)
 	$(CXX) $(LDFLAGS) $^ $(LDLIBS) -o $@
@@ -51,7 +51,7 @@ build/%.o: %.cpp
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(FLAGS) -MMD -MP -c $< -o $@
 build/bot_test: $(OBJECTS) build/tests/bot_test.o
 	$(CXX) $(LDFLAGS) $(UI_TEST_LINK) $^ $(LDLIBS) -o $@
-build/native_test: tests/native_test.cpp native/upload.cpp native/upload.hpp native/emoji.cpp native/emoji_names.inc native/protocol.cpp native/activity.cpp native/backend.hpp
+build/native_test: tests/native_test.cpp native/media.cpp native/upload.cpp native/upload.hpp native/emoji.cpp native/emoji_names.inc native/protocol.cpp native/activity.cpp native/backend.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(FLAGS) -I. $(filter %.cpp,$^) -o $@
 check-native: build/native_test

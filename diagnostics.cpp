@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "diagnostics.hpp"
 #include "version.hpp"
+#include "state.hpp"
 #include "widgets.hpp"
 #include <QElapsedTimer>
 #include <cstdarg>
@@ -9,6 +10,7 @@ namespace diagnostics {
 namespace {
 std::FILE *output=nullptr,*duplicate=nullptr;
 bool remember=false;
+int remaining=maxLogBytes;
 QQueue<QByteArray> history;
 QByteArray current;
 // Only fixed labels and validated numbers are written. Duplicate this
@@ -21,7 +23,10 @@ void write(const char *format,...){
     va_end(args);
     if(count<=0 || size_t(count)>=sizeof(field))return;
     std::fwrite(field,1,size_t(count),output);
-    if(duplicate)std::fwrite(field,1,size_t(count),duplicate);
+    if(duplicate && remaining>=count){
+        remaining-=count;
+        std::fwrite(field,1,size_t(count),duplicate);
+    }else remaining=0;
     if(remember)current.append(field,count);
 }
 QElapsedTimer sinceStart;
@@ -141,7 +146,7 @@ void finish(){
 }
 bool active(){return output!=nullptr;}
 void start(std::FILE *stream,std::FILE *copy,bool live){
-    output=stream;duplicate=copy;
+    output=stream;duplicate=copy;remaining=maxLogBytes;
     remember=live && stream;
     current.clear();history.clear();
     if(!output)return;

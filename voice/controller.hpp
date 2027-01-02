@@ -86,7 +86,16 @@ private:
     AudioRoutes routes;
     QObject *watch=nullptr;
     QProcess *meter=nullptr;
-    QPointer<QDialog> optionsPanel,peoplePanel;
+    QPointer<QDialog> optionsPanel,peoplePanel,verificationPanel;
+    QPushButton *verifyButton=nullptr;
+    QString challenge,peerToCheck,privacyCode,checkProgress;
+    bool mismatched=false;
+    Array sentRoster;
+    Array gatewayRoster() const;
+    void syncRoster();
+    void clearCheck();
+    void showVerification();
+    bool verificationEvent(const QByteArray &line);
     QComboBox *inputBox=nullptr,*outputBox=nullptr;
     QCheckBox *pushBox=nullptr;
     QProgressBar *level=nullptr;

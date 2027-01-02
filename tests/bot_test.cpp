@@ -768,7 +768,26 @@ struct VoiceCheck {
         capture(window,"waiting");
         v->receiveWorker("securing");
         CHECK(v->deadline.isActive() && v->audioMode()=="muted\n");
-        v->receiveWorker("ready 1");wait();
+        v->receiveWorker("ready 1"); // Outdated workers never authorize capture.
+        CHECK(v->phase==P::Waiting && v->audioMode()=="muted\n");
+        v->receiveWorker("check 1 31 1 1 invalid");
+        CHECK(v->challenge.isEmpty());
+        v->receiveWorker("check 1 31 1 1 123456789012345678901234567890");
+        CHECK(v->phase==P::Waiting && !v->deadline.isActive() && v->verifyButton->isVisible());
+        CHECK(!v->labelSub->text().contains("Verified") && v->privacyCode=="12345 67890 12345 67890 12345 67890");
+        CHECK(v->audioMode()=="muted\n");
+        v->verifyButton->click();wait();
+        CHECK(v->verificationPanel);
+        capture(*v->verificationPanel,"verification");
+        auto verifyInput=v->verificationPanel->findChild<QLineEdit*>("memberCode");
+        CHECK(verifyInput && verifyInput->echoMode()==QLineEdit::Password);
+        v->receiveWorker("mismatch 1 31");
+        CHECK(v->mismatched && v->verificationPanel && v->audioMode()=="muted\n");
+        v->receiveWorker("securing");
+        CHECK(!v->verificationPanel && v->challenge.isEmpty() && v->verifyButton->isHidden());
+        v->receiveWorker("check 2 31 1 1 223456789012345678901234567890");
+        v->receiveWorker("verified 1");wait();
+        CHECK(v->privacyCode.isEmpty() && v->challenge.isEmpty());
         CHECK(v->phase==P::Active && !v->muted && !v->deadline.isActive() && v->audioMode()=="talk 1\n" && v->securityGeneration==1);
         CHECK(v->mic->accessibleName()=="Mute" && v->labelSub->text().contains("Mic on"));
         CHECK(chat->editor->toPlainText()=="unsent draft" && chat->channel=="80001");
@@ -808,17 +827,17 @@ struct VoiceCheck {
         v->receiveWorker("securing");v->receiveWorker("group-reset");
         CHECK(v->phase==P::Waiting && v->audioMode()=="muted\n");
         CHECK(v->deadline.isActive());
-        v->receiveWorker("ready 1");
+        v->receiveWorker("verified 1");
         CHECK(v->phase==P::Waiting && v->deadline.isActive());
         v->receiveWorker("waiting");
         CHECK(v->phase==P::Waiting && !v->deadline.isActive());
         v->receiveWorker("securing");
-        v->receiveWorker("group-restored");v->receiveWorker("ready 2");
+        v->receiveWorker("group-restored");v->receiveWorker("verified 2");
         CHECK(v->audioMode()=="talk 2\n" && !v->deadline.isActive() && v->securityGeneration==2);
         v->mic->click();
         FixtureGateway::until([&]{return ws.states.size()==2;});
         CHECK(v->muted && ws.states.last()["self_mute"].toBool());
-        v->receiveWorker("securing");v->receiveWorker("group-retry");v->receiveWorker("ready 3");
+        v->receiveWorker("securing");v->receiveWorker("group-retry");v->receiveWorker("verified 3");
         CHECK(v->muted && v->audioMode()=="muted\n" && v->securityGeneration==3);
         const auto emojiRequests=http->emojiPaths.size();
         auto row=http->demo.request(route(chat->channel),"POST",{{"content","private ❤️ server <:wave:784> message"}},{}).data.toObject();
@@ -874,7 +893,7 @@ struct VoiceCheck {
         CHECK(!ws.states.last()["self_mute"].toBool());
         v->receiveWorker("transport");v->mic->click();
         FixtureGateway::until([&]{return ws.states.size()==9;});
-        v->receiveWorker("ready 1");
+        v->receiveWorker("verified 1");
         CHECK(v->muted && v->audioMode()=="muted\n" && ws.states.last()["self_mute"].toBool());
         v->hangup->click();
         FixtureGateway::until([&]{return ws.states.size()==10;});
@@ -887,7 +906,7 @@ struct VoiceCheck {
         joinMuted->click();v->optionsPanel->close();wait();
         join();
         FixtureGateway::until([&]{return ws.states.size()==11;});
-        v->receiveWorker("ready 1");
+        v->receiveWorker("verified 1");
         CHECK(v->muted && ws.states.last()["self_mute"].toBool() && v->audioMode()=="muted\n");
         v->hangup->click();
         FixtureGateway::until([&]{return ws.states.size()==12;});
@@ -903,7 +922,7 @@ struct VoiceCheck {
         v->optionsPanel->close();wait();
         join();
         FixtureGateway::until([&]{return ws.states.size()==13;});
-        v->receiveWorker("ready 1");
+        v->receiveWorker("verified 1");
         CHECK(v->muted && ws.states.last()["self_mute"].toBool() && v->audioMode()=="muted\n");
         v->hangup->click();
         FixtureGateway::until([&]{return ws.states.size()==14;});
@@ -914,7 +933,7 @@ struct VoiceCheck {
         CHECK(!ws.states.last()["self_mute"].toBool());
         dispatch(16,"VOICE_STATE_UPDATE",{{"guild_id","10"},{"channel_id","99"},{"user_id","1"},{"session_id","private-session"},{"mute",true}});
         FixtureGateway::until([&]{return v->blocked;});
-        v->receiveWorker("ready 1");
+        v->receiveWorker("verified 1");
         CHECK(v->muted && v->audioMode()=="muted\n" && !v->mic->isEnabled());
         v->networkDrop();
         FixtureGateway::until([&]{return ws.states.size()==16;});
@@ -923,14 +942,14 @@ struct VoiceCheck {
         v->timeout();
         FixtureGateway::until([&]{return ws.states.size()==17;});
         CHECK(ws.states.last()["self_mute"].toBool());
-        v->receiveWorker("ready 1");
+        v->receiveWorker("verified 1");
         CHECK(v->muted && v->audioMode()=="muted\n");
         v->hangup->click();
         FixtureGateway::until([&]{return ws.states.size()==18;});
         confirm(18);
         join();
         FixtureGateway::until([&]{return ws.states.size()==19;});
-        v->receiveWorker("transport");v->receiveWorker("ready 1");v->mic->click();
+        v->receiveWorker("transport");v->receiveWorker("verified 1");v->mic->click();
         FixtureGateway::until([&]{return ws.states.size()==20;});
         clickRoom("98");
         FixtureGateway::until([&]{return ws.states.size()==21;});
@@ -943,33 +962,33 @@ struct VoiceCheck {
         // Minimising while Discord still owes a leave acknowledgement must
         // mute the queued move, even after the window becomes visible again.
         for(bool before:{true,false}){
-            join();v->receiveWorker("ready 1");CHECK(v->audioMode()=="talk 1\n");
+            join();v->receiveWorker("verified 1");CHECK(v->audioMode()=="talk 1\n");
             clickRoom("98");CHECK(!v->awaitingLeave.isEmpty());
             if(before)v->minimise();
             confirm(seq++);
             if(!before)v->minimise();
-            v->receiveWorker("ready 1");
+            v->receiveWorker("verified 1");
             CHECK(v->target.channel=="98" && v->audioMode()=="muted\n");
             v->hangup->click();confirm(seq++);
         }
         for(int mode=0;mode<3;++mode){
-            join();v->receiveWorker("ready 1");
+            join();v->receiveWorker("verified 1");
             if(mode==1)v->mic->click();
             if(mode==2)v->deafen->click();
             v->end("Test failure");confirm(seq++);
-            CHECK(v->again->isVisible());v->again->click();v->receiveWorker("ready 1");
+            CHECK(v->again->isVisible());v->again->click();v->receiveWorker("verified 1");
             CHECK(v->muted && v->deaf==(mode==2));
             CHECK(v->audioMode()==(mode==2?"deaf\n":"muted\n"));
             v->hangup->click();confirm(seq++);
         }
         // Rekey with a held key. A new ready event must not replay that hold.
         v->push=true;
-        join();v->receiveWorker("transport");v->receiveWorker("ready 1");
+        join();v->receiveWorker("transport");v->receiveWorker("verified 1");
         v->held=true;v->muted=false;v->holdPulse.start();
         CHECK(v->audioMode()=="hold 1\n");
         v->receiveWorker("securing");
         CHECK(!v->held && !v->holdPulse.isActive() && v->muted);
-        v->receiveWorker("ready 2");
+        v->receiveWorker("verified 2");
         CHECK(v->phase==P::Active && v->audioMode()=="muted\n");
         v->hangup->click();confirm(seq++);v->push=false;
 
@@ -1077,7 +1096,101 @@ static QByteArray readTrace(FILE *f){
     char buf[65536];
     return QByteArray(buf,int(std::fread(buf,1,sizeof(buf),f)));
 }
+static void gifChecks(){
+    // Two ordinary one-pixel frames, including an infinite source loop.
+    const auto header=QByteArray::fromHex("47494638396101000100800000000000ffffff");
+    const auto loop=QByteArray::fromHex("21ff0b4e45545343415045322e300301000000");
+    const auto frame=QByteArray::fromHex("21f90400000000002c0000000001000100000202440100");
+    const auto bytes=header+loop+frame+frame+";";
+    auto parse=[](const QByteArray &b){return xc::gif_delays({b.constData(),size_t(b.size())});};
+    CHECK(parse(bytes)==std::vector<int>({60,60}));
+    auto ordinary=frame;
+    ordinary[4]=12;
+    CHECK(parse(header+ordinary+ordinary+";")==std::vector<int>({120,120}));
+    CHECK(parse(header+loop+loop+frame+";").empty());
+    CHECK(parse(header+frame.repeated(181)+";").empty());
+    CHECK(parse(header+frame.left(7)+";").empty());
+    auto canvas=header;
+    canvas[6]=0;canvas[7]=4;canvas[8]=0;canvas[9]=4;
+    CHECK(parse(canvas+frame.repeated(46)+";").empty());
+    CHECK(parse(canvas+frame.repeated(45)+";").size()==45);
+    auto f=decodeFrame(bytes,true);
+    if(f.image.isNull() && !QImageReader::supportedImageFormats().contains("gif"))return;
+    CHECK(!f.image.isNull() && !f.animation.isEmpty());
+    QScrollArea view;
+    Media media(&view,nullptr,nullptr);
+    auto t=new Tile(&media,{"demo.gif"},"demo.gif",true);
+    view.setWidget(t);
+    view.show();wait();
+    t->present(f);
+    media.click(t);
+    CHECK(media.playing==t);
+    wait(30);
+    CHECK(media.playing==t);
+    StoreCheck::until([&]{return !media.playing;});
+    media.click(t);media.stop();media.click(t);
+    wait(10);CHECK(media.playing==t);
+    media.budget=0;media.checkPressure();
+    CHECK(!media.playing && media.conserving);
+    media.budget=1000;media.checkPressure();t->present(f);
+    media.click(t);view.hide();wait(10);
+    CHECK(!media.playing);
+}
+static void stateChecks(){
+    QTemporaryDir root;
+    CHECK(root.isValid());
+    const auto parent=root.filePath("shared"),path=parent+"/bot",moved=parent+"/original";
+    CHECK(QDir().mkdir(parent) && !::chmod(qPrintable(parent),0777));
+    CHECK(!BotState(path).valid() && !QFileInfo::exists(path));
+    CHECK(!::chmod(qPrintable(parent),0700));
+    CHECK(QFile::link(parent,root.filePath("alias")));
+    CHECK(!BotState(root.filePath("alias/bot")).valid());
+    CHECK(!BotState(parent+"/../other").valid());
+    const auto push="voiceOptions/12345/push";
+    QByteArray bytes;
+    QString name;
+    {
+        BotState state(path);
+        CHECK(state.acquire() && !BotState(path).acquire());
+        CHECK(QDir().rename(path,moved) && !::mkdir(qPrintable(path),0700));
+        state.setValue(push,true);
+        state.setValue("uiScale",110);
+        CHECK(state.status()==QSettings::NoError);
+        CHECK(!QFileInfo::exists(path+"/options.ini"));
+        auto out=state.newLog(name);
+        CHECK(out && std::fputs("XC-DIAG +0ms start\n",out)>=0);
+        CHECK(!std::fclose(out) && !QFileInfo::exists(path+"/"+name));
+        CHECK(state.latestLog(bytes) && bytes.startsWith("XC-DIAG"));
+        CHECK(!::link(qPrintable(moved+"/"+name),qPrintable(path+"/link")));
+        CHECK(!state.latestLog(bytes));
+        CHECK(QFile::remove(path+"/link"));
+        CHECK(QFile::resize(moved+"/"+name,maxLogBytes+1) && !state.latestLog(bytes));
+        CHECK(QFile::remove(moved+"/"+name));
+        CHECK(!::mkfifo(qPrintable(moved+"/bot-pipe.log"),0600) && !state.latestLog(bytes));
+        CHECK(QFile::link(moved+"/options.ini",moved+"/bot-alias.log") && !state.latestLog(bytes));
+    }
+    const auto ini=moved+"/options.ini";
+    {
+        QSettings previous(ini,QSettings::IniFormat);
+        CHECK(previous.value(push).toBool() && previous.value("uiScale").toInt()==110);
+        previous.setValue("voiceOptions/678/push",true);
+        previous.sync();
+        CHECK(previous.status()==QSettings::NoError);
+    }
+    {
+        BotState state(moved);
+        CHECK(state.acquire() && state.value(push).toBool() && state.value("voiceOptions/678/push").toBool());
+        CHECK(!::link(qPrintable(ini),qPrintable(path+"/link")));
+        state.setValue(push,false);
+        CHECK(state.status()==QSettings::AccessError);
+    }
+    CHECK(!BotState(moved).acquire());
+    CHECK(QFile::remove(path+"/link"));
+    CHECK(!::chmod(qPrintable(ini),0644) && !BotState(moved).acquire());
+    CHECK(QFile::link(ini,path+"/options.ini") && !BotState(path).acquire());
+}
 int main(int argc,char **argv){
+    stateChecks();
     std::setvbuf(stdout,nullptr,_IOLBF,0);
     QTemporaryDir home;
     CHECK(home.isValid());
@@ -1085,6 +1198,7 @@ int main(int argc,char **argv){
     qputenv("XDG_STATE_HOME",home.path().toUtf8()+"/state");
     const auto originalScale=qgetenv("QT_SCALE_FACTOR");
     qunsetenv("QT_SCALE_FACTOR");
+    CHECK(botOptions().acquire());
     botOptions().setValue("uiScale",125);applyInterfaceScale();
     CHECK(qgetenv("QT_SCALE_FACTOR")=="1.25");
     botOptions().setValue("uiScale",9999);CHECK(interfaceScale()==100);
@@ -1101,6 +1215,7 @@ int main(int argc,char **argv){
     app.setQuitOnLastWindowClosed(false);configure(app);
     app.setApplicationVersion(xiscordVersion);
     AttachmentCheck::run();
+    gifChecks();
     VoiceCheck::emoji();VoiceCheck::testLogin();VoiceCheck::preview();
     auto stream=std::tmpfile(),duplicate=std::tmpfile();
     CHECK(stream && duplicate);

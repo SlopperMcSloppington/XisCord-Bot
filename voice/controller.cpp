@@ -178,7 +178,10 @@ void VoiceController::dispatch(QString kind,const Obj &e,bool replay){
         }
         draw();return;
     }
-    if(kind=="VOICE_STATE_UPDATE")rememberState(gid,e);
+    if(kind=="VOICE_STATE_UPDATE"){
+        rememberState(gid,e);
+        if(gid==target.guild)syncRoster();
+    }
     // Replay only updates the room catalogue and occupants. A fresh join
     // after RESUMED must obtain its own session ID and voice ticket.
     if(replay)return;
@@ -334,6 +337,8 @@ void VoiceController::launch(){
     });
     Obj allocation{{"input",input},{"output",output},{"channel",target.channel},{"user",user},{"session",sessionId},{"endpoint",endpoint},{"ticket",ticket}};
     allocation["guild"]=target.guild;
+    sentRoster=gatewayRoster();
+    allocation["roster"]=sentRoster;
     diagnostics::event(E::VoiceWorker);
     p->start(program,QStringList{});
     if(worker==p){
@@ -344,7 +349,7 @@ void VoiceController::launch(){
     }
 }
 void VoiceController::receiveWorker(QByteArray line){
-    if(handleActivity(line))return;
+    if(verificationEvent(line)||handleActivity(line))return;
     if(line=="endpoint-normalized")return diagnostics::event(E::VoiceEndpointNormalized);
     if(line=="endpoint-ok")return diagnostics::event(E::VoiceEndpointOk);
     if(line=="resolved")return diagnostics::event(E::VoiceResolved);
@@ -365,12 +370,12 @@ void VoiceController::receiveWorker(QByteArray line){
     }
     bool readyLine=false;
     quint64 readyGeneration=0;
-    if(line.startsWith("ready ")){
+    if(line.startsWith("verified ")){
         bool valid=false;
-        readyGeneration=line.mid(6).toULongLong(&valid);
+        readyGeneration=line.mid(9).toULongLong(&valid);
         readyLine=valid && (phase==Phase::Joining || phase==Phase::Waiting) &&
                   readyGeneration!=0 && readyGeneration==securityGeneration+1 &&
-                  line=="ready "+QByteArray::number(readyGeneration);
+                  line=="verified "+QByteArray::number(readyGeneration);
     }
     // The transport can be connected in an empty room before a peer is
     // available. Keep this latch through rekeys and automatic reconnects.
@@ -384,6 +389,7 @@ void VoiceController::receiveWorker(QByteArray line){
         phase=Phase::Waiting;
         deadline.stop();
     }else if(readyLine){
+        clearCheck();
         securityGeneration=readyGeneration;
         diagnostics::event(diagnostics::Event::VoiceReady);
         phase=Phase::Active;deadline.stop();wasActive=true;
@@ -391,6 +397,7 @@ void VoiceController::receiveWorker(QByteArray line){
         audio();
     }else if(line=="securing" || line=="waiting"){
         if(phase!=Phase::Waiting && phase!=Phase::Active)return;
+        clearCheck();
         // Backstop the worker's 15 s deadline without extending a pending wait.
         if(line=="securing"){
             diagnostics::event(E::VoiceSecuring);
@@ -419,6 +426,7 @@ void VoiceController::receiveWorker(QByteArray line){
         if(cause=="speakers")end("Audio output unavailable. Check PulseAudio or PipeWire.");
         else if(cause=="discovery"||cause=="udp")end("Discord voice UDP connection failed.");
         else if(cause=="removed")end("Disconnected by Discord.");
+        else if(cause=="roster")end("Voice participants did not match. Rejoin to check again.");
         else if(cause=="capacity")end("Room exceeds the voice participant limit.");
         else if(cause=="protocol")end("Discord voice protocol mismatch.");
         else if(cause=="group-limit"||cause=="group-timeout")end("Voice encryption could not be established or restored. Retry to rejoin.");
@@ -450,6 +458,7 @@ void VoiceController::minimise(){
     if(!muted && requested){releaseMic();audio();update();draw();}
 }
 void VoiceController::stopWorker(){
+    clearCheck();sentRoster={};
     if(!worker)return;
     auto p=worker;worker=nullptr;
     p->disconnect(this);

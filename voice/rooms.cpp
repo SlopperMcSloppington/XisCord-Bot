@@ -168,6 +168,7 @@ void VoiceController::snapshot(const Obj &guild,bool replay){
         auto person=group->find(uid);
         if(person!=group->end())person->update(gid,uid,profile);
     }
+    if(gid==target.guild)syncRoster();
     if(gid==target.guild && peoplePanel)refreshPeople();
     if(gid==roomsGuild)scheduleRooms();
 }

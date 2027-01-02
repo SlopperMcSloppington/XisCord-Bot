@@ -114,8 +114,80 @@ fn rekey_mute_rejects_stale_hold() {
     assert_eq!(c.current(), MUTED);
 }
 
+#[test]
+fn roster_change_revokes_an_in_flight_unmute() {
+    let ctrl = Controls::new();
+    ctrl.ready_generation.store(1, Ordering::SeqCst);
+    assert!(ctrl.command("talk 1"));
+    assert_eq!(ctrl.current(), 0);
+    assert!(ctrl.command(r#"{"roster":["21","23"]}"#));
+    ctrl.ready_generation.store(1, Ordering::SeqCst);
+    assert_eq!(ctrl.current(), MUTED);
+    assert!(ctrl.take().unwrap().roster.is_some());
+    assert_eq!(ctrl.current(), MUTED);
+}
+
+#[test]
+fn independent_peer_check_requires_exact_members_and_current_codes() {
+    let (a,b) = setup();
+    assert!(trust::roster(&json!(["21","21"])).is_err());
+    assert!(trust::roster(&json!(["21","0"])).is_err());
+    let mut check = trust::Check::default();
+    let both = &[21,22];
+    assert!(!check.begin(&a, &[21], both).unwrap());
+    assert!(!check.begin(&a, both, &[21,23]).unwrap());
+    assert!(!check.begin(&a, both, &[21,22,23]).unwrap());
+    assert!(!check.verified());
+    assert!(check.begin(&a, both, both).unwrap());
+    let digits = b.get_verification_code(21).unwrap();
+    let serial = check.serial();
+    let proof = |serial, peer, digits| trust::Proof {serial, peer, digits};
+    check.submit(&a, proof(serial,23,digits.clone())).unwrap();
+    check.submit(&a, proof(serial,22,"0".repeat(45))).unwrap();
+    assert!(!check.verified());
+    check.submit(&a, proof(serial,22,digits.clone())).unwrap();
+    assert!(check.verified());
+    check.clear();
+    assert!(!check.verified());
+    assert!(check.begin(&a, both, both).unwrap());
+    check.submit(&a, proof(serial,22,digits)).unwrap();
+    assert!(!check.verified());
+}
+#[test]
+fn reject_proposal_outside_main_gateway_roster() {
+    let signer = SignatureKeyPair::new(
+        Ciphersuite::MLS_128_DHKEMP256_AES128GCM_SHA256_P256.signature_algorithm(),
+    ).unwrap();
+    let authority = ExternalSender::new(
+        signer.public().into(), BasicCredential::new(vec![1,2]).into(),
+    ).tls_serialize_detached().unwrap();
+    let mut local = media::session(21,42).unwrap();
+    let mut peer = media::session(22,42).unwrap();
+    local.set_external_sender(&authority).unwrap();
+    peer.set_external_sender(&authority).unwrap();
+    let mut payload = vec![0];
+    payload.extend(add_proposal(&peer.create_key_package().unwrap(), &signer));
+    assert!(media::proposals(&mut local,&payload,&[21,23]).is_err());
+}
+fn authorize(ctrl: &Controls, peer: &DaveSession, generation: u64) {
+    for _ in 0..1500 {
+        if ctrl.challenge.load(Ordering::SeqCst) == generation {
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(ctrl.challenge.load(Ordering::SeqCst),generation);
+    assert_eq!(ctrl.ready_generation.load(Ordering::SeqCst),0);
+    assert!(ctrl.command(&format!("talk {generation}")));
+    assert_eq!(ctrl.current(), MUTED);
+    // Obtain the independent participant's code from their real DAVE session.
+    let code = peer.get_verification_code(21).unwrap();
+    assert!(ctrl.command(&json!({"serial":generation.to_string(),"peer":"22","verify":code}).to_string()));
+    wait_for_generation(ctrl,generation);
+    assert_eq!(ctrl.current(), MUTED);
+}
 fn wait_for_generation(ctrl: &Controls, expected: u64) {
-    for _ in 0..500 {
+    for _ in 0..1500 {
         if ctrl.ready_generation.load(Ordering::SeqCst) == expected {
             return;
         }
@@ -245,7 +317,7 @@ fn with_gateway(virtual_audio: bool) {
         wire::drive(
             ws,
             fd,
-            json!({"user":"21","channel":"42","guild":"77","ticket":"fixture","session":"local","virtual_audio":virtual_audio}),
+            json!({"user":"21","channel":"42","guild":"77","ticket":"fixture","session":"local","roster":["21","22"],"virtual_audio":virtual_audio}),
             flag,
             true,
         )
@@ -354,10 +426,10 @@ fn with_gateway(virtual_audio: bool) {
     .unwrap();
     event(&mut ws, json!({"op":11,"d":{"user_ids":["22"]}}));
     ws.send(Message::binary([&[0, 1, 25][..], &authority].concat())).unwrap();
-    let (_, first_welcome) = invite(&first, &signer, &authority, 7);
+    let (first_peer, first_welcome) = invite(&first, &signer, &authority, 7);
     welcome(&mut ws, &first_welcome, 7);
     sync(&mut ws);
-    wait_for_generation(&ctrl, 1);
+    authorize(&ctrl,&first_peer,1);
     assert!(ctrl.command("hold 1"));
     // One person leaves the bot alone and later comes back. The same
     // voice socket stays open. The server does not send a second opcode 25.
@@ -372,7 +444,7 @@ fn with_gateway(virtual_audio: bool) {
     let (mut other, second_welcome) = invite(&second, &signer, &authority, 8);
     welcome(&mut ws, &second_welcome, 8);
     sync(&mut ws);
-    wait_for_generation(&ctrl, 2);
+    authorize(&ctrl,&other,2);
     assert!(ctrl.command("hold 1"));
     assert_eq!(ctrl.current(), MUTED);
 
@@ -393,10 +465,10 @@ fn with_gateway(virtual_audio: bool) {
             event(&mut ws, json!({"op":22,"d":{"transition_id":seq}}));
             sync(&mut ws);
             assert_eq!(ctrl.current(), MUTED);
-            let (_, new_welcome) = invite(&fresh, &signer, &authority, (seq+1) as u16);
+            let (new_peer, new_welcome) = invite(&fresh, &signer, &authority, (seq+1) as u16);
             welcome(&mut ws, &new_welcome, seq+1);
             sync(&mut ws);
-            wait_for_generation(&ctrl, generation + 1);
+            authorize(&ctrl,&new_peer,generation+1);
             assert_eq!(ctrl.current(), MUTED);
             last = fresh;
         }

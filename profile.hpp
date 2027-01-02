@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
-#include "qt.hpp"
+#include "state.hpp"
 
 // Selected once at startup. The standalone binary must never migrate the
 // installed app's login, settings, drafts, avatar cache or autostart entry.
@@ -9,12 +9,14 @@ inline QString temporaryProfile;
 inline QString botStateDirectory() {
     QString state=qEnvironmentVariable("XDG_STATE_HOME");
     if(state.isEmpty() || !QDir::isAbsolutePath(state))state=QDir::homePath()+"/.local/state";
-    return QDir::cleanPath(state+"/xiscord-bot");
+    while(state.endsWith('/'))state.chop(1);
+    return state+"/xiscord-bot";
 }
 // Only explicitly selected options survive closing the portable client.
 // The general QSettings profile and caches remain isolated per launch.
-inline QSettings botOptions() {
-    return QSettings(botStateDirectory()+"/options.ini",QSettings::IniFormat);
+inline BotState &botOptions() {
+    static BotState state(botStateDirectory());
+    return state;
 }
 inline int interfaceScale() {
     const int value=botOptions().value("uiScale",100).toInt();

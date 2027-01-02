@@ -4,7 +4,6 @@
 #include "profile.hpp"
 #include "version.hpp"
 #include "diagnostics.hpp"
-#include <QtCore/qlockfile.h>
 #include <QtNetwork/qsslsocket.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
@@ -22,24 +21,17 @@ int fail(const char *message){
     std::fprintf(stderr,"XisCord — %s\n",message);
     return 1;
 }
-bool privateDirectory(const QString &path){
-    if(!QDir().mkpath(path))return false;
-    struct stat info{};
-    return ::lstat(QFile::encodeName(path).constData(),&info)==0 &&
-           S_ISDIR(info.st_mode) && info.st_uid==getuid() && !(info.st_mode&0077);
-}
 int showLog(){
-    QDir dir(botStateDirectory());
-    auto files=dir.entryList({"bot-*.log"},QDir::Files|QDir::NoSymLinks,QDir::Time);
-    if(files.isEmpty())return fail("No diagnostics yet. Sign in as a bot first.");
-    QFile input(dir.filePath(files.first()));
-    if(!input.open(QIODevice::ReadOnly))return fail("Cannot read the latest log.");
-    if(input.size()>32768)input.seek(input.size()-32768);
+    BotState state(botStateDirectory(),false);
+    QByteArray tail;
+    if(!state.latestLog(tail))return fail("No readable private diagnostic log.");
     QQueue<QByteArray> lines;
-    while(!input.atEnd()){
-        auto line=input.readLine(256);
-        if(!line.startsWith("XC-DIAG +") || !line.endsWith('\n'))continue;
-        lines.enqueue(line);
+    auto parts=tail.split('\n');
+    parts.removeLast();
+    for(auto line:parts){
+        if(!line.startsWith("XC-DIAG +")||line.size()>255)continue;
+        if(std::any_of(line.cbegin(),line.cend(),[](unsigned char c){return c<32||c>126;}))continue;
+        lines.enqueue(line+'\n');
         if(lines.size()>100)lines.dequeue();
     }
     for(const auto &line:lines)std::fwrite(line.constData(),1,size_t(line.size()),stdout);
@@ -55,7 +47,7 @@ int checkRuntime(){
     QProcess check;
     check.start(worker.absoluteFilePath(),QStringList{"--check"});
     if(!check.waitForFinished(4000) || check.exitStatus()!=QProcess::NormalExit ||
-       check.exitCode()!=0 || check.readAllStandardOutput().trimmed()!="xiscord-3-guild-audio-v2")
+       check.exitCode()!=0 || check.readAllStandardOutput().trimmed()!="xiscord-3-guild-audio-v3")
         return fail("Cannot run the bot audio worker. Extract XisCord 3 into a fresh folder and check Opus, libpulseaudio and OpenSSL 3.");
     if(!QSslSocket::supportsSsl())return fail("Qt 5 TLS unavailable. Check qt5-network and OpenSSL.");
     if(!g_tls_backend_supports_tls(g_tls_backend_get_default()))
@@ -86,10 +78,9 @@ int main(int argc,char **argv){
         }
     }
     if(!geteuid())return fail("Start as a desktop user without sudo.");
-    const auto state=botStateDirectory();
-    if(!privateDirectory(state))return fail("Cannot open a private state folder. Check permissions on the xiscord-bot state directory (0700).");
-    QLockFile guard(state+"/session.lock");
-    if(!guard.tryLock(0))return fail("Another bot session is open or the state folder is locked.");
+    auto &state=botOptions();
+    if(!state.valid())return fail("Unsafe state folder. Use a private directory without symlinks or shared writable parents.");
+    if(!state.acquire())return fail("Another bot session is open or the private lock or settings file is unsafe.");
     QTemporaryDir profile(QDir::tempPath()+"/xiscord-bot-XXXXXX");
     if(!profile.isValid())return fail("Cannot create a temporary profile.");
     profileName="xiscord-bot";
@@ -98,16 +89,11 @@ int main(int argc,char **argv){
     QSettings::setPath(QSettings::NativeFormat,QSettings::SystemScope,temporaryProfile+"/system");
     if(!QSettings("XisCord","XisCord").fileName().startsWith(temporaryProfile+"/"))
         return fail("Cannot isolate settings.");
-    QTemporaryFile log(state+"/bot-XXXXXX.log");
-    if(!log.open())return fail("Cannot create the private diagnostic log.");
-    int fd=::fcntl(log.handle(),F_DUPFD_CLOEXEC,3);
-    if(fd<0)return fail("Cannot open diagnostics.");
-    const auto closeFile=[](FILE *stream){std::fclose(stream);};
-    std::unique_ptr<FILE,decltype(closeFile)> output(::fdopen(fd,"w"),closeFile);
-    if(!output){::close(fd);return fail("Cannot start diagnostics.");}
-    log.setAutoRemove(false);
-    log.close();
-    std::fprintf(stderr,"Local diagnostics: %s\n",qPrintable(log.fileName()));
+    QString name;
+    auto closeLog=[](FILE *f){std::fclose(f);};
+    std::unique_ptr<FILE,decltype(closeLog)> output(state.newLog(name),closeLog);
+    if(!output)return fail("Cannot create a private diagnostic log.");
+    std::fprintf(stderr,"Local diagnostics: %s/%s\n",qPrintable(botStateDirectory()),qPrintable(name));
     diagnostics::start(stdout,output.get(),true);
     diagnostics::event(diagnostics::Event::SharedGateway);
     applyInterfaceScale();

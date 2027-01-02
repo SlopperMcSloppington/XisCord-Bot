@@ -81,9 +81,8 @@ void Chat::appearance() {
         preferences.setValue("theme",theme->currentText());
         preferences.setValue("accent",accent);
         preferences.setValue("fontPx",font->currentData());
-        auto saved=botOptions();
+        auto &saved=botOptions();
         saved.setValue("uiScale",scale->currentData());
-        saved.sync();
         if(saved.status()!=QSettings::NoError)status("Could not save interface scale for next launch.");
         setTheme(theme->currentText(),accent);
         heights.clear();queueViewport();

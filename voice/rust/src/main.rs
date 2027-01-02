@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Isolated per-call process. Only an ephemeral allocation and local controls
-//! cross stdin. Stdout carries statuses, numeric IDs and levels, never samples.
+//! cross stdin. The private status pipe includes the current call privacy code
+//! for the desktop. It never contains authentication tokens or audio samples.
 mod audio;
 mod endpoint;
 mod group;
 mod media;
+mod trust;
 mod wire;
 
 use serde_json::Value;
@@ -38,6 +40,8 @@ fn boot_ms() -> u64 {
 struct Changes {
     routes: Option<(String, String)>,
     volumes: HashMap<u64, u16>,
+    proof: Option<trust::Proof>,
+    roster: Option<Vec<u64>>,
 }
 #[derive(Default)]
 struct Controls {
@@ -48,7 +52,9 @@ struct Controls {
     // The transport alone publishes a new nonzero generation when secure.
     // The ordered stdin reader can request one, but cannot open this gate.
     ready_generation: AtomicU64,
+    challenge: AtomicU64,
     requested_generation: AtomicU64,
+    roster_pending: AtomicBool,
     dirty: AtomicBool,
     pending: Mutex<Changes>,
 }
@@ -69,7 +75,8 @@ impl Controls {
     fn current(&self) -> u8 {
         let mode = self.mode.load(Ordering::SeqCst);
         let ready = self.ready_generation.load(Ordering::SeqCst);
-        if ready == 0 || ready != self.requested_generation.load(Ordering::SeqCst) {
+        if self.roster_pending.load(Ordering::SeqCst)
+            || ready == 0 || ready != self.requested_generation.load(Ordering::SeqCst) {
             return (mode & (DEAF | STOP)) | MUTED;
         }
         if mode != HOLD {
@@ -108,7 +115,27 @@ impl Controls {
                     return false;
                 };
                 let mut next = self.pending.lock().unwrap();
-                if let (Some(input), Some(output)) = (v["input"].as_str(), v["output"].as_str()) {
+                if let Some(list) = v.get("roster") {
+                    let Ok(roster) = trust::roster(list) else { return false };
+                    // An in-flight verification may still publish a generation.
+                    // Keep capture blocked until the transport takes this roster.
+                    self.roster_pending.store(true, Ordering::SeqCst);
+                    self.ready_generation.store(0, Ordering::SeqCst);
+                    next.roster = Some(roster);
+                    next.proof = None;
+                } else if let Some(code) = v["verify"].as_str() {
+                    let number = |k: &str| v[k].as_str()?.parse::<u64>().ok().filter(|n| *n > 0);
+                    let (Some(serial), Some(peer)) = (number("serial"), number("peer")) else {
+                        return false;
+                    };
+                    if code.len() != 45 || !code.bytes().all(|b| b.is_ascii_digit()) {
+                        return false;
+                    }
+                    if serial != self.challenge.load(Ordering::SeqCst) {
+                        return true;
+                    }
+                    next.proof = Some(trust::Proof { serial, peer, digits: code.into() });
+                } else if let (Some(input), Some(output)) = (v["input"].as_str(), v["output"].as_str()) {
                     if !audio::valid_name(input) || !audio::valid_name(output) {
                         return false;
                     }
@@ -138,7 +165,12 @@ impl Controls {
         if !self.dirty.swap(false, Ordering::AcqRel) {
             return None;
         }
-        Some(std::mem::take(&mut *self.pending.lock().unwrap()))
+        let mut next = self.pending.lock().unwrap();
+        if next.roster.is_some() {
+            self.ready_generation.store(0, Ordering::SeqCst);
+            self.roster_pending.store(false, Ordering::SeqCst);
+        }
+        Some(std::mem::take(&mut *next))
     }
 }
 fn line() -> Option<String> {
@@ -181,7 +213,7 @@ fn main() {
         if cfg!(feature = "microcord") {
             println!("microcord-worker");
         } else {
-            println!("xiscord-3-guild-audio-v2");
+            println!("xiscord-3-guild-audio-v3");
         }
         return;
     }

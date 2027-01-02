@@ -3,6 +3,7 @@
 #include "profile.hpp"
 #include <unistd.h>
 #include <atomic>
+#include <QtCore/qsemaphore.h>
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
@@ -17,7 +18,7 @@ int rssKiB() {
 }
 Frame decodeFrame(QByteArray data,bool gif,QSize limit) {
     xc::View raw(data.constData(),data.size());
-    int frames=gif?xc::gif_frames(raw):0;
+    int frames=gif?int(xc::gif_delays(raw).size()):0;
     auto fmt=gif?(frames?"gif":nullptr):xc::still_format(raw);
     if(!fmt) return {};
     QBuffer buffer(&data);
@@ -325,9 +326,21 @@ void Media::decoded(QString key,QStringList urls,bool gif,int i,Frame frame) {
     }
     schedule();
 }
+struct Media::GifRun {
+    std::atomic_bool cancelled{false};
+    QSemaphore next;
+    QElapsedTimer clock;
+};
+void Media::cancelGif() {
+    if(!movie)return;
+    movie->cancelled=true;
+    movie->next.release();
+    gifWorker.clear();
+    movie.reset();
+}
 void Media::stop() {
     stopClip();
-    if(movie) { movie->stop();movie->deleteLater();movie=nullptr;reclaim.start(1500); }
+    if(movie) { cancelGif();reclaim.start(1500); }
     if(playing) playing->present(playing->frame);
     playing=nullptr;
 }
@@ -357,23 +370,45 @@ void Media::click(Tile *t) {
     }
     if(underPressure()) return;
     playing=t;
-    movie=new QMovie(this);
-    auto buffer=new QBuffer(movie);
-    buffer->setData(t->frame.animation);
-    buffer->open(QIODevice::ReadOnly);
-    movie->setDevice(buffer);
-    movie->setFormat("gif");
-    movie->setCacheMode(QMovie::CacheNone);
-    movie->setScaledSize(t->size());
     t->badge->setText("■ Stop");
     t->badge->adjustSize();
-    auto current=movie;
-    connect(movie,&QMovie::frameChanged,t,[this,current,t]{if(movie==current) t->setPixmap(current->currentPixmap());});
-    connect(movie,&QMovie::finished,this,[this,current]{if(movie==current) stop();});
-    connect(movie,qOverload<QImageReader::ImageReaderError>(&QMovie::error),this,[this,current](auto err){
-        if(movie==current && err!=QImageReader::UnknownError) stop();
-    });
-    movie->start();
+    auto run=movie=std::make_shared<GifRun>();
+    run->clock.start();
+    gifWorker.setMaxThreadCount(1);
+    // One worker, one in-flight frame. The GUI acknowledges each paint only
+    // after its minimum display interval. A stopped generation cannot repaint.
+    auto self=QPointer<Media>(this);
+    constexpr int limit=15000;
+    QTimer::singleShot(limit,this,[self,run]{if(self && self->movie==run)self->stop();});
+    gifWorker.start(QRunnable::create([self,run,bytes=t->frame.animation,size=t->size()]{
+        const auto delays=xc::gif_delays({bytes.constData(),size_t(bytes.size())});
+        QBuffer stream;
+        stream.setData(bytes);
+        stream.open(QIODevice::ReadOnly);
+        QImageReader reader(&stream,"gif");
+        reader.setAutoDetectImageFormat(false);
+        reader.setScaledSize(size);
+        for(int delay:delays){
+            if(run->cancelled || run->clock.elapsed()>=limit)break;
+            const auto image=reader.read();
+            if(image.isNull() || run->cancelled)break;
+            QTimer::singleShot(0,qApp,[self,run,image,delay]{
+                if(!self||self->movie!=run)return;
+                auto tile=self->playing;
+                auto view=self->thread->viewport();
+                if(!tile||!tile->isVisible()||view->window()->isMinimized()||
+                   !view->rect().intersects(QRect(tile->mapTo(view,QPoint()),tile->size()))||
+                   run->clock.elapsed()>=limit||self->underPressure()){
+                    self->stop();return;
+                }
+                tile->setPixmap(QPixmap::fromImage(image));
+                QTimer::singleShot(delay,Qt::PreciseTimer,self.data(),[run]{run->next.release();});
+            });
+            const int left=limit-int(run->clock.elapsed());
+            if(left<=0 || !run->next.tryAcquire(1,left))break;
+        }
+        QTimer::singleShot(0,qApp,[self,run]{if(self && self->movie==run)self->stop();});
+    }));
 }
 namespace {
 constexpr int PhotoKey=Qt::UserRole+100;

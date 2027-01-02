@@ -2,7 +2,7 @@
 
 XisCord is a native Linux client for Discord bots, built with Qt and Rust. It supports server chat, one-to-one DMs, encrypted server voice calls and optional encrypted token storage.
 
-On Void Linux, extract the desktop build and run `./start-bot`. Select **Offline preview** to explore the interface or log in with a bot token. Select a voice channel below the text channels to join. The microphone starts unmuted by default.
+On Void Linux, extract the desktop build and run `./start-bot`. Select **Offline preview** to explore the interface or log in with a bot token. Select a voice channel below the text channels to join. Choose **Verify voice** and confirm each participant’s [verification code](https://support.discord.com/hc/en-us/articles/25968222946071) outside Discord before audio starts.
 
 Select the envelope to read messages sent to the bot. Press **Ctrl+N** to open a DM by user ID or choose **Message author** on a server message. The inbox lists conversations from this session. Reopen an older chat by user ID to load its history.
 

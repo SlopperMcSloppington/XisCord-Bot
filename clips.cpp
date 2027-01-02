@@ -4,6 +4,7 @@ namespace {
 constexpr int videoLimit=16*1024*1024;
 }
 Media::~Media() {
+    cancelGif();
     stopClip();
 }
 void Media::stopClip() {

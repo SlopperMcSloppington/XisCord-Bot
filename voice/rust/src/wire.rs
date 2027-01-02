@@ -306,8 +306,15 @@ pub(crate) fn drive<S: Read + Write>(
         return Err("setup");
     }
     let mut members = vec![user];
+    let mut allowed = crate::trust::roster(&req["roster"])?;
+    if !allowed.contains(&user) {
+        return Err("roster");
+    }
+    let mut check = crate::trust::Check::default();
+    let mut mismatch_since = None;
     let mut group = crate::group::Group::new(user, channel)?;
     let mut ssrc = 0;
+    let mut volumes = std::collections::HashMap::new();
     let mut streams: Vec<(u32, u64)> = Vec::new();
     let mut udp = None;
     let mut media: Option<Media> = None;
@@ -367,6 +374,27 @@ pub(crate) fn drive<S: Read + Write>(
             Err(e) if blocked(&e) => true,
             Err(_) => return Err("connection"),
         };
+        let mut changed = false;
+        let mut proof = None;
+        if let Some(changes) = ctrl.take() {
+            if let Some(ids) = changes.roster {
+                if !ids.contains(&user) {
+                    return Err("roster");
+                }
+                allowed = ids;
+                changed = true;
+            }
+            proof = changes.proof;
+            if let Some((input, output)) = changes.routes {
+                devices.select(input, output);
+                mic_blocked = false;
+            }
+            for (uid, vol) in changes.volumes {
+                if volumes.len() < 512 || volumes.contains_key(&uid) {
+                    volumes.insert(uid, vol);
+                }
+            }
+        }
         let mut exhausted = true;
         for _ in 0..48 {
             let msg = match ws.read() {
@@ -473,6 +501,7 @@ pub(crate) fn drive<S: Read + Write>(
                                     if members.len() >= 512 {
                                         return Err("capacity");
                                     }
+                                    changed = true;
                                     members.push(u);
                                     println!("join {u}");
                                 }
@@ -493,6 +522,7 @@ pub(crate) fn drive<S: Read + Write>(
                         }
                         13 => {
                             if let Some(u) = id(&d["user_id"]) {
+                                changed |= members.contains(&u);
                                 members.retain(|v| *v != u);
                                 streams.retain(|(_, v)| *v != u);
                                 println!("left {u}");
@@ -506,6 +536,7 @@ pub(crate) fn drive<S: Read + Write>(
                                 return Err("encryption");
                             }
                             let tr = u16n(&d["transition_id"])?;
+                            changed = true;
                             group.prepare(tr)?;
                             ready(&mut ws, tr)?;
                         }
@@ -519,6 +550,7 @@ pub(crate) fn drive<S: Read + Write>(
                             }
                             if d["epoch"] == 1 {
                                 println!("group-reset");
+                                changed = true;
                                 group.reset()?;
                                 package(&mut ws, &mut group.session)?;
                                 initial_key = true;
@@ -537,13 +569,17 @@ pub(crate) fn drive<S: Read + Write>(
                     seq = u16::from_be_bytes([bytes[0], bytes[1]]) as i64;
                     let data = &bytes[3..];
                     match bytes[2] {
-                        25 => group.session.set_external_sender(data).map_err(|_| "encryption")?,
+                        25 => {
+                            changed = true;
+                            group.session.set_external_sender(data).map_err(|_| "encryption")?;
+                        }
                         27 => {
                             // No local group exists until the external sender is known.
                             if group.session.group().is_none() {
                                 continue;
                             }
-                            if let Some(out) = media::proposals(&mut group.session, data, &members)
+                            changed = true;
+                            if let Some(out) = media::proposals(&mut group.session, data, &allowed)
                                 .map_err(|_| "proposals")?
                             {
                                 send(&mut ws, Message::binary(out))?;
@@ -554,7 +590,8 @@ pub(crate) fn drive<S: Read + Write>(
                                 return Err("encryption");
                             }
                             let tr = u16::from_be_bytes([data[0], data[1]]);
-                            match group.accept(bytes[2] == 30, tr, &data[2..], &members) {
+                            changed = true;
+                            match group.accept(bytes[2] == 30, tr, &data[2..], &allowed) {
                                 Ok(true) => ready(&mut ws, tr)?,
                                 Ok(false) => (),
                                 Err(_) => {
@@ -583,7 +620,7 @@ pub(crate) fn drive<S: Read + Write>(
             }
             // Pause before consuming an already-buffered Execute / Welcome.
             // A complete round trip within one batch must still revoke PTT.
-            if announced && !group.is_secure(members.len()) {
+            if check.active() && (changed || !group.is_secure(members.len())) {
                 break;
             }
         }
@@ -603,26 +640,33 @@ pub(crate) fn drive<S: Read + Write>(
         }
         let security_deadline = group.poll(now, members.len())?;
         if let (Some(sock), Some(m)) = (&udp, media.as_mut()) {
-            if let Some(changes) = ctrl.take() {
-                if let Some((input, output)) = changes.routes {
-                    devices.select(input, output);
-                    mic_blocked = false;
+            for (uid, vol) in volumes.drain() {
+                m.volume(uid, vol);
+            }
+            let encrypted = group.is_secure(members.len());
+            // Any update in this batch revokes an old authorization, even
+            // when the new group is immediately usable or the same size.
+            if changed || !encrypted {
+                if check.active() {
+                    println!("waiting");
                 }
-                for (uid, vol) in changes.volumes {
-                    m.volume(uid, vol);
+                check.clear();
+                ctrl.challenge.store(0, Ordering::SeqCst);
+                ctrl.ready_generation.store(0, Ordering::SeqCst);
+            } else if check.active() {
+                if let Some(proof) = proof {
+                    check.submit(&group.session, proof)?;
                 }
             }
-            // Select devices before reading the mute switch. A route update
-            // forces mute and must never open the new microphone for a frame.
-            let secure = group.is_secure(members.len());
-            let securing = !secure && security_deadline.is_some();
+            let secure = encrypted && check.verified();
+            let securing = !encrypted && security_deadline.is_some();
             if secure != announced || securing != announced_securing {
                 announced = secure;
                 announced_securing = securing;
                 if secure {
                     security_generation = security_generation.checked_add(1).ok_or("protocol")?;
                     ctrl.ready_generation.store(security_generation, Ordering::SeqCst);
-                    println!("ready {security_generation}");
+                    println!("verified {security_generation}");
                 } else {
                     ctrl.ready_generation.store(0, Ordering::SeqCst);
                     println!("{}", if securing { "securing" } else { "waiting" });
@@ -633,6 +677,19 @@ pub(crate) fn drive<S: Read + Write>(
                     speaking = false;
                     silence = 0;
                 }
+            }
+            if encrypted && !changed && !check.active() &&
+                check.begin(&group.session, &allowed, &members)? {
+                ctrl.challenge.store(check.serial(), Ordering::SeqCst);
+                check.request();
+            }
+            if encrypted && !check.active() {
+                let since = mismatch_since.get_or_insert(now);
+                if now.duration_since(*since) > Duration::from_secs(15) {
+                    return Err("roster");
+                }
+            } else {
+                mismatch_since = None;
             }
             let mode = ctrl.current();
             if mode & STOP != 0 {

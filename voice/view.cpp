@@ -71,6 +71,11 @@ VoiceController::VoiceController(Chat *view,QBoxLayout *side,QBoxLayout *main,QM
     controls->addWidget(peopleButton);
     again=action("retryVoice","Retry");again->setText("Retry");again->setFixedWidth(52);
     controls->addWidget(again);
+    verifyButton=new QPushButton("Verify voice…");
+    verifyButton->setObjectName("verifyVoice");
+    verifyButton->setAutoDefault(false);
+    connect(verifyButton,&QPushButton::clicked,this,&VoiceController::showVerification);
+    body->addWidget(verifyButton);
     side->addWidget(strip);
     refreshRooms();
     connect(hangup,&QPushButton::clicked,this,[this]{end();});
@@ -122,6 +127,7 @@ void VoiceController::draw(){
     const bool inCall=active||phase==Phase::Waiting;
     strip->setVisible(phase!=Phase::Idle);
     if(optionsPanel)testMic->setEnabled(phase==Phase::Idle||failed);
+    verifyButton->setVisible(phase==Phase::Waiting && !challenge.isEmpty());
     peopleButton->setVisible(inCall);
     quality->setVisible(inCall&&!quality->text().isEmpty());
     if(!inCall&&peoplePanel)peoplePanel->close();
@@ -131,15 +137,15 @@ void VoiceController::draw(){
     const bool open=!muted&&!blocked&&!deaf;
     switch(phase){
     case Phase::Idle:return;
-    case Phase::Joining:title="Connecting…";sub=open?"Mic on once ready":"Mic off";break;
+    case Phase::Joining:title="Connecting…";sub=open?"Mic off until verified":"Mic off";break;
     case Phase::Waiting:
-        title="Securing voice";
-        sub=open?"Mic on once ready":"Mic off";
+        title=challenge.isEmpty()?"Securing voice":"Verify participants";
+        sub=open?"Mic off until verified":"Mic off";
         break;
     case Phase::Active:
         title=chat->compactMode?"Connected":"Voice connected";colour="#71e3ad";
         sub=!detail.isEmpty()?detail:deaf?"Deafened":blocked?"Listen only":muted?"Muted":"Mic on";
-        if(detail.isEmpty()&&!chat->compactMode)sub+="  ·  E2EE";
+        if(detail.isEmpty()&&!chat->compactMode)sub+="  ·  Verified";
         break;
     case Phase::Reconnecting:title="Reconnecting…";sub="Mic off";break;
     case Phase::Failed:title="Voice unavailable";colour="#ff9999";sub=detail;break;

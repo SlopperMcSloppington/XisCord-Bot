@@ -128,9 +128,8 @@ void VoiceController::showOptions(){
     connect(pushBox,&QCheckBox::toggled,joinBox,&QCheckBox::setDisabled);
     connect(pushBox,&QCheckBox::toggled,panel,[this](bool value){
         push=value;releaseMic();audio();if(requested)update();draw();
-        auto saved=botOptions();
+        auto &saved=botOptions();
         saved.setValue("voiceOptions/"+user+"/push",push);
-        saved.sync();
         if(saved.status()!=QSettings::NoError)
             QMessageBox::warning(optionsPanel,"Push to talk","Could not save this setting. Check the microphone mode after restarting.");
     });
