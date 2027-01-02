@@ -770,24 +770,21 @@ struct VoiceCheck {
         CHECK(v->deadline.isActive() && v->audioMode()=="muted\n");
         v->receiveWorker("ready 1"); // Outdated workers never authorize capture.
         CHECK(v->phase==P::Waiting && v->audioMode()=="muted\n");
-        v->receiveWorker("check 1 31 1 1 invalid");
-        CHECK(v->challenge.isEmpty());
+        CHECK(!v->requireCodes);
         v->receiveWorker("check 1 31 1 1 123456789012345678901234567890");
-        CHECK(v->phase==P::Waiting && !v->deadline.isActive() && v->verifyButton->isVisible());
-        CHECK(!v->labelSub->text().contains("Verified") && v->privacyCode=="12345 67890 12345 67890 12345 67890");
+        v->receiveWorker("verified 1 123456789012345678901234567890");
+        v->receiveWorker("encrypted 1 bad");
+        v->receiveWorker("encrypted 2 123456789012345678901234567890");
+        CHECK(v->phase==P::Waiting && v->challenge.isEmpty() && v->verifyButton->isHidden());
         CHECK(v->audioMode()=="muted\n");
-        v->verifyButton->click();wait();
-        CHECK(v->verificationPanel);
-        capture(*v->verificationPanel,"verification");
-        auto verifyInput=v->verificationPanel->findChild<QLineEdit*>("memberCode");
-        CHECK(verifyInput && verifyInput->echoMode()==QLineEdit::Password);
-        v->receiveWorker("mismatch 1 31");
-        CHECK(v->mismatched && v->verificationPanel && v->audioMode()=="muted\n");
-        v->receiveWorker("securing");
-        CHECK(!v->verificationPanel && v->challenge.isEmpty() && v->verifyButton->isHidden());
-        v->receiveWorker("check 2 31 1 1 223456789012345678901234567890");
-        v->receiveWorker("verified 1");wait();
-        CHECK(v->privacyCode.isEmpty() && v->challenge.isEmpty());
+        v->receiveWorker("encrypted 1 123456789012345678901234567890");wait();
+        CHECK(v->labelSub->text().contains("Encrypted") && !v->labelSub->text().contains("Verified"));
+        CHECK(v->privacyCode=="12345 67890 12345 67890 12345 67890");
+        v->showOptions();wait();
+        CHECK(!v->codesBox->isChecked() && !v->codesBox->isEnabled() && v->checkNow->isHidden());
+        CHECK(v->callCode->isVisible() && v->callCode->text()==v->privacyCode);
+        capture(*v->optionsPanel,"automatic-voice");
+        v->optionsPanel->close();wait();
         CHECK(v->phase==P::Active && !v->muted && !v->deadline.isActive() && v->audioMode()=="talk 1\n" && v->securityGeneration==1);
         CHECK(v->mic->accessibleName()=="Mute" && v->labelSub->text().contains("Mic on"));
         CHECK(chat->editor->toPlainText()=="unsent draft" && chat->channel=="80001");
@@ -825,19 +822,19 @@ struct VoiceCheck {
         chat->editor->clear();
         v->receiveWorker("first-rx");v->receiveWorker("first-tx");
         v->receiveWorker("securing");v->receiveWorker("group-reset");
-        CHECK(v->phase==P::Waiting && v->audioMode()=="muted\n");
+        CHECK(v->phase==P::Waiting && v->audioMode()=="muted\n" && v->privacyCode.isEmpty());
         CHECK(v->deadline.isActive());
-        v->receiveWorker("verified 1");
+        v->receiveWorker("encrypted 1 123456789012345678901234567890");
         CHECK(v->phase==P::Waiting && v->deadline.isActive());
         v->receiveWorker("waiting");
         CHECK(v->phase==P::Waiting && !v->deadline.isActive());
         v->receiveWorker("securing");
-        v->receiveWorker("group-restored");v->receiveWorker("verified 2");
+        v->receiveWorker("group-restored");v->receiveWorker("encrypted 2 223456789012345678901234567890");
         CHECK(v->audioMode()=="talk 2\n" && !v->deadline.isActive() && v->securityGeneration==2);
         v->mic->click();
         FixtureGateway::until([&]{return ws.states.size()==2;});
         CHECK(v->muted && ws.states.last()["self_mute"].toBool());
-        v->receiveWorker("securing");v->receiveWorker("group-retry");v->receiveWorker("verified 3");
+        v->receiveWorker("securing");v->receiveWorker("group-retry");v->receiveWorker("encrypted 3 323456789012345678901234567890");
         CHECK(v->muted && v->audioMode()=="muted\n" && v->securityGeneration==3);
         const auto emojiRequests=http->emojiPaths.size();
         auto row=http->demo.request(route(chat->channel),"POST",{{"content","private ❤️ server <:wave:784> message"}},{}).data.toObject();
@@ -852,6 +849,7 @@ struct VoiceCheck {
         CHECK(panel && panel->isVisible());
         auto trace=panel->findChild<QPlainTextEdit*>("liveTrace");
         CHECK(trace && trace->isReadOnly() && trace->toPlainText().contains("voice-first-rx"));
+        CHECK(!trace->toPlainText().contains("1234567890") && !trace->toPlainText().contains("12345 67890"));
         CHECK(!trace->toPlainText().contains("synthetic") && !trace->toPlainText().contains("private"));
         capture(*panel,"trace");panel->close();wait();
         v->hangup->click();
@@ -893,7 +891,7 @@ struct VoiceCheck {
         CHECK(!ws.states.last()["self_mute"].toBool());
         v->receiveWorker("transport");v->mic->click();
         FixtureGateway::until([&]{return ws.states.size()==9;});
-        v->receiveWorker("verified 1");
+        v->receiveWorker("encrypted 1 123456789012345678901234567890");
         CHECK(v->muted && v->audioMode()=="muted\n" && ws.states.last()["self_mute"].toBool());
         v->hangup->click();
         FixtureGateway::until([&]{return ws.states.size()==10;});
@@ -902,11 +900,41 @@ struct VoiceCheck {
         v->showOptions();wait();
         auto joinMuted=v->optionsPanel->findChild<QCheckBox*>("voiceJoinMuted");
         CHECK(joinMuted && !joinMuted->isChecked() && !v->push);
+        CHECK(v->codesBox->isEnabled() && !v->codesBox->isChecked());
         capture(*v->optionsPanel,"voice-settings");
+        v->codesBox->click();
+        CHECK(v->requireCodes && botOptions().requireVoiceCodes("1") && !botOptions().requireVoiceCodes("2"));
         joinMuted->click();v->optionsPanel->close();wait();
         join();
         FixtureGateway::until([&]{return ws.states.size()==11;});
-        v->receiveWorker("verified 1");
+        v->receiveWorker("transport");
+        v->receiveWorker("encrypted 1 123456789012345678901234567890");
+        v->receiveWorker("verified 1 123456789012345678901234567890");
+        CHECK(v->phase==P::Waiting);
+        v->receiveWorker("check 1 31 1 1 invalid");
+        CHECK(v->challenge.isEmpty());
+        v->receiveWorker("check 1 31 1 1 123456789012345678901234567890");
+        CHECK(v->phase==P::Waiting && !v->deadline.isActive() && v->verifyButton->isVisible());
+        CHECK(!v->labelSub->text().contains("Verified") && v->privacyCode=="12345 67890 12345 67890 12345 67890");
+        CHECK(v->audioMode()=="muted\n");
+        v->showOptions();wait();
+        CHECK(v->codesBox->isChecked() && !v->codesBox->isEnabled() && v->checkNow->isVisible());
+        v->optionsPanel->close();wait();
+        v->verifyButton->click();wait();
+        CHECK(v->verificationPanel);
+        capture(*v->verificationPanel,"verification");
+        auto verifyInput=v->verificationPanel->findChild<QLineEdit*>("memberCode");
+        CHECK(verifyInput && verifyInput->echoMode()==QLineEdit::Password);
+        v->receiveWorker("mismatch 1 31");
+        CHECK(v->mismatched && v->verificationPanel && v->audioMode()=="muted\n");
+        v->receiveWorker("securing");
+        CHECK(!v->verificationPanel && v->challenge.isEmpty() && v->verifyButton->isHidden());
+        v->receiveWorker("check 2 31 1 1 223456789012345678901234567890");
+        v->receiveWorker("encrypted 1 223456789012345678901234567890");
+        v->receiveWorker("verified 1 123456789012345678901234567890");
+        CHECK(v->phase==P::Waiting && v->audioMode()=="muted\n");
+        v->receiveWorker("verified 1 223456789012345678901234567890");wait();
+        CHECK(v->phase==P::Active && v->challenge.isEmpty() && v->labelSub->text().contains("Verified"));
         CHECK(v->muted && ws.states.last()["self_mute"].toBool() && v->audioMode()=="muted\n");
         v->hangup->click();
         FixtureGateway::until([&]{return ws.states.size()==12;});
@@ -914,6 +942,9 @@ struct VoiceCheck {
         v->showOptions();wait();
         joinMuted=v->optionsPanel->findChild<QCheckBox*>("voiceJoinMuted");
         CHECK(joinMuted && joinMuted->isChecked());
+        CHECK(v->codesBox->isEnabled() && v->codesBox->isChecked());
+        v->codesBox->click();
+        CHECK(!v->requireCodes && !botOptions().requireVoiceCodes("1"));
         joinMuted->click();v->pushBox->click();
         CHECK(!joinMuted->isEnabled() && v->push && !v->joinMuted);
         CHECK(botOptions().value("voiceOptions/1/push").toBool());
@@ -922,7 +953,7 @@ struct VoiceCheck {
         v->optionsPanel->close();wait();
         join();
         FixtureGateway::until([&]{return ws.states.size()==13;});
-        v->receiveWorker("verified 1");
+        v->receiveWorker("encrypted 1 123456789012345678901234567890");
         CHECK(v->muted && ws.states.last()["self_mute"].toBool() && v->audioMode()=="muted\n");
         v->hangup->click();
         FixtureGateway::until([&]{return ws.states.size()==14;});
@@ -933,7 +964,7 @@ struct VoiceCheck {
         CHECK(!ws.states.last()["self_mute"].toBool());
         dispatch(16,"VOICE_STATE_UPDATE",{{"guild_id","10"},{"channel_id","99"},{"user_id","1"},{"session_id","private-session"},{"mute",true}});
         FixtureGateway::until([&]{return v->blocked;});
-        v->receiveWorker("verified 1");
+        v->receiveWorker("encrypted 1 123456789012345678901234567890");
         CHECK(v->muted && v->audioMode()=="muted\n" && !v->mic->isEnabled());
         v->networkDrop();
         FixtureGateway::until([&]{return ws.states.size()==16;});
@@ -942,14 +973,14 @@ struct VoiceCheck {
         v->timeout();
         FixtureGateway::until([&]{return ws.states.size()==17;});
         CHECK(ws.states.last()["self_mute"].toBool());
-        v->receiveWorker("verified 1");
+        v->receiveWorker("encrypted 1 123456789012345678901234567890");
         CHECK(v->muted && v->audioMode()=="muted\n");
         v->hangup->click();
         FixtureGateway::until([&]{return ws.states.size()==18;});
         confirm(18);
         join();
         FixtureGateway::until([&]{return ws.states.size()==19;});
-        v->receiveWorker("transport");v->receiveWorker("verified 1");v->mic->click();
+        v->receiveWorker("transport");v->receiveWorker("encrypted 1 123456789012345678901234567890");v->mic->click();
         FixtureGateway::until([&]{return ws.states.size()==20;});
         clickRoom("98");
         FixtureGateway::until([&]{return ws.states.size()==21;});
@@ -962,33 +993,33 @@ struct VoiceCheck {
         // Minimising while Discord still owes a leave acknowledgement must
         // mute the queued move, even after the window becomes visible again.
         for(bool before:{true,false}){
-            join();v->receiveWorker("verified 1");CHECK(v->audioMode()=="talk 1\n");
+            join();v->receiveWorker("encrypted 1 123456789012345678901234567890");CHECK(v->audioMode()=="talk 1\n");
             clickRoom("98");CHECK(!v->awaitingLeave.isEmpty());
             if(before)v->minimise();
             confirm(seq++);
             if(!before)v->minimise();
-            v->receiveWorker("verified 1");
+            v->receiveWorker("encrypted 1 123456789012345678901234567890");
             CHECK(v->target.channel=="98" && v->audioMode()=="muted\n");
             v->hangup->click();confirm(seq++);
         }
         for(int mode=0;mode<3;++mode){
-            join();v->receiveWorker("verified 1");
+            join();v->receiveWorker("encrypted 1 123456789012345678901234567890");
             if(mode==1)v->mic->click();
             if(mode==2)v->deafen->click();
             v->end("Test failure");confirm(seq++);
-            CHECK(v->again->isVisible());v->again->click();v->receiveWorker("verified 1");
+            CHECK(v->again->isVisible());v->again->click();v->receiveWorker("encrypted 1 123456789012345678901234567890");
             CHECK(v->muted && v->deaf==(mode==2));
             CHECK(v->audioMode()==(mode==2?"deaf\n":"muted\n"));
             v->hangup->click();confirm(seq++);
         }
         // Rekey with a held key. A new ready event must not replay that hold.
         v->push=true;
-        join();v->receiveWorker("transport");v->receiveWorker("verified 1");
+        join();v->receiveWorker("transport");v->receiveWorker("encrypted 1 123456789012345678901234567890");
         v->held=true;v->muted=false;v->holdPulse.start();
         CHECK(v->audioMode()=="hold 1\n");
         v->receiveWorker("securing");
         CHECK(!v->held && !v->holdPulse.isActive() && v->muted);
-        v->receiveWorker("verified 2");
+        v->receiveWorker("encrypted 2 223456789012345678901234567890");
         CHECK(v->phase==P::Active && v->audioMode()=="muted\n");
         v->hangup->click();confirm(seq++);v->push=false;
 
@@ -1157,6 +1188,9 @@ static void stateChecks(){
         state.setValue("uiScale",110);
         CHECK(state.status()==QSettings::NoError);
         CHECK(!QFileInfo::exists(path+"/options.ini"));
+        CHECK(!state.requireVoiceCodes("12345") && !state.setVoiceCodes("../12345",true));
+        CHECK(state.setVoiceCodes("12345",true) && state.requireVoiceCodes("12345"));
+        CHECK(!state.requireVoiceCodes("678") && !QFileInfo::exists(path+"/voice-codes-12345"));
         auto out=state.newLog(name);
         CHECK(out && std::fputs("XC-DIAG +0ms start\n",out)>=0);
         CHECK(!std::fclose(out) && !QFileInfo::exists(path+"/"+name));
@@ -1180,6 +1214,10 @@ static void stateChecks(){
     {
         BotState state(moved);
         CHECK(state.acquire() && state.value(push).toBool() && state.value("voiceOptions/678/push").toBool());
+        CHECK(state.requireVoiceCodes("12345") && state.setVoiceCodes("12345",false));
+        CHECK(!state.requireVoiceCodes("12345"));
+        CHECK(QFile::link(ini,moved+"/voice-codes-12345"));
+        CHECK(state.requireVoiceCodes("12345") && !state.setVoiceCodes("12345",false));
         CHECK(!::link(qPrintable(ini),qPrintable(path+"/link")));
         state.setValue(push,false);
         CHECK(state.status()==QSettings::AccessError);

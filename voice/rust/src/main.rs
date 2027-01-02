@@ -213,7 +213,7 @@ fn main() {
         if cfg!(feature = "microcord") {
             println!("microcord-worker");
         } else {
-            println!("xiscord-3-guild-audio-v3");
+            println!("xiscord-3-guild-audio-v4");
         }
         return;
     }

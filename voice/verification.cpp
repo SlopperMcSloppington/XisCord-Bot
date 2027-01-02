@@ -33,9 +33,18 @@ void VoiceController::clearCheck(){
     challenge.clear();peerToCheck.clear();privacyCode.clear();checkProgress.clear();
     mismatched=false;
 }
+QString VoiceController::formatPrivacyCode(const QByteArray &digits){
+    if(digits.size()!=30||std::any_of(digits.cbegin(),digits.cend(),[](char c){return c<'0'||c>'9';}))return {};
+    QString formatted;
+    for(int i=0;i<30;i+=5){
+        if(i)formatted+=' ';
+        formatted+=QString::fromLatin1(digits.mid(i,5));
+    }
+    return formatted;
+}
 bool VoiceController::verificationEvent(const QByteArray &line){
     if(!line.startsWith("check ") && !line.startsWith("mismatch "))return false;
-    if(phase!=Phase::Waiting)return true;
+    if(!requireCodes || phase!=Phase::Waiting)return true;
     const auto fields=line.split(' ');
     if(fields.first()=="mismatch"){
         if(fields.size()==3 && !challenge.isEmpty() && fields[1]==challenge.toLatin1() &&
@@ -48,18 +57,15 @@ bool VoiceController::verificationEvent(const QByteArray &line){
     if(fields.size()!=6)return true;
     const auto serial=QString::fromLatin1(fields[1]),peer=QString::fromLatin1(fields[2]);
     const int index=fields[3].toInt(),total=fields[4].toInt();
-    const auto code=fields[5];
+    const auto code=formatPrivacyCode(fields[5]);
     if(!validId(serial)||!validId(peer)||peer==user||index<1||index>total||total>511||
-       code.size()!=30||std::any_of(code.cbegin(),code.cend(),[](char c){return c<'0'||c>'9';}))return true;
+       code.isEmpty())return true;
     if(worker && (!sentRoster.contains(peer) || sentRoster.size()!=total+1))return true;
     const bool next=verificationPanel && challenge==serial;
     clearCheck();
     challenge=serial;peerToCheck=peer;
     checkProgress=QString("Participant %1 of %2").arg(index).arg(total);
-    for(int i=0;i<30;i+=5){
-        if(i)privacyCode+=' ';
-        privacyCode+=QString::fromLatin1(code.mid(i,5));
-    }
+    privacyCode=code;
     deadline.stop();
     draw();
     if(next)showVerification();

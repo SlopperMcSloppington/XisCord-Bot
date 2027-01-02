@@ -2,6 +2,7 @@
 use crate::{
     audio::Devices,
     media::{self, Media},
+    trust::Policy,
     Controls, Result, DEAF, MUTED, STOP,
 };
 use serde_json::{json, Value as V};
@@ -306,6 +307,7 @@ pub(crate) fn drive<S: Read + Write>(
         return Err("setup");
     }
     let mut members = vec![user];
+    let policy = Policy::parse(&req["require_codes"])?;
     let mut allowed = crate::trust::roster(&req["roster"])?;
     if !allowed.contains(&user) {
         return Err("roster");
@@ -653,12 +655,15 @@ pub(crate) fn drive<S: Read + Write>(
                 check.clear();
                 ctrl.challenge.store(0, Ordering::SeqCst);
                 ctrl.ready_generation.store(0, Ordering::SeqCst);
-            } else if check.active() {
+            } else if policy == Policy::RequireCodes && check.active() {
                 if let Some(proof) = proof {
                     check.submit(&group.session, proof)?;
                 }
             }
-            let secure = encrypted && check.verified();
+            // The status is available only for an intact, encrypted group
+            // whose actual members exactly matched both Gateway rosters.
+            let status = check.audio_status(policy);
+            let secure = encrypted && status.is_some();
             let securing = !encrypted && security_deadline.is_some();
             if secure != announced || securing != announced_securing {
                 announced = secure;
@@ -666,7 +671,7 @@ pub(crate) fn drive<S: Read + Write>(
                 if secure {
                     security_generation = security_generation.checked_add(1).ok_or("protocol")?;
                     ctrl.ready_generation.store(security_generation, Ordering::SeqCst);
-                    println!("verified {security_generation}");
+                    println!("{} {security_generation} {}", status.ok_or("protocol")?, check.privacy_code());
                 } else {
                     ctrl.ready_generation.store(0, Ordering::SeqCst);
                     println!("{}", if securing { "securing" } else { "waiting" });
@@ -678,10 +683,12 @@ pub(crate) fn drive<S: Read + Write>(
                     silence = 0;
                 }
             }
-            if encrypted && !changed && !check.active() &&
-                check.begin(&group.session, &allowed, &members)? {
-                ctrl.challenge.store(check.serial(), Ordering::SeqCst);
-                check.request();
+            if encrypted && !changed && !check.active() {
+                let matched = check.begin(&group.session, &allowed, &members)?;
+                if matched && policy == Policy::RequireCodes {
+                    ctrl.challenge.store(check.serial(), Ordering::SeqCst);
+                    check.request();
+                }
             }
             if encrypted && !check.active() {
                 let since = mismatch_since.get_or_insert(now);

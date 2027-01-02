@@ -339,6 +339,7 @@ void VoiceController::launch(){
     allocation["guild"]=target.guild;
     sentRoster=gatewayRoster();
     allocation["roster"]=sentRoster;
+    allocation["require_codes"]=requireCodes;
     diagnostics::event(E::VoiceWorker);
     p->start(program,QStringList{});
     if(worker==p){
@@ -368,14 +369,22 @@ void VoiceController::receiveWorker(QByteArray line){
         if(valid && line.size()==16)diagnostics::closed(code,true);
         return;
     }
+    // Only accept the kind of readiness requested for this call. In
+    // particular an automatic approval cannot satisfy an explicit code check.
     bool readyLine=false;
     quint64 readyGeneration=0;
-    if(line.startsWith("verified ")){
+    QString currentCode;
+    const auto expected=requireCodes?QByteArray("verified "):QByteArray("encrypted ");
+    if(line.startsWith(expected)){
+        const auto fields=line.split(' ');
+        if(fields.size()!=3)return;
+        currentCode=formatPrivacyCode(fields[2]);
         bool valid=false;
-        readyGeneration=line.mid(9).toULongLong(&valid);
+        readyGeneration=fields[1].toULongLong(&valid);
         readyLine=valid && (phase==Phase::Joining || phase==Phase::Waiting) &&
                   readyGeneration!=0 && readyGeneration==securityGeneration+1 &&
-                  line=="verified "+QByteArray::number(readyGeneration);
+                  fields[1]==QByteArray::number(readyGeneration) && !currentCode.isEmpty() &&
+                  (!requireCodes || (!challenge.isEmpty() && privacyCode==currentCode));
     }
     // The transport can be connected in an empty room before a peer is
     // available. Keep this latch through rekeys and automatic reconnects.
@@ -390,6 +399,7 @@ void VoiceController::receiveWorker(QByteArray line){
         deadline.stop();
     }else if(readyLine){
         clearCheck();
+        privacyCode=currentCode;
         securityGeneration=readyGeneration;
         diagnostics::event(diagnostics::Event::VoiceReady);
         phase=Phase::Active;deadline.stop();wasActive=true;

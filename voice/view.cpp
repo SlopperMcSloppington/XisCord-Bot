@@ -16,6 +16,7 @@ VoiceController::VoiceController(Chat *view,QBoxLayout *side,QBoxLayout *main,QM
     input=view->preferences.value(key+"input").toString();
     output=view->preferences.value(key+"output").toString();
     push=!view->session->demo && botOptions().value(key+"push",false).toBool();
+    requireCodes=!view->session->demo && botOptions().requireVoiceCodes(user);
     joinMuted=view->preferences.value(key+"joinMuted",false).toBool();
 
     voiceHeader=panel("voiceHeader");
@@ -126,7 +127,10 @@ void VoiceController::draw(){
     const bool failed=phase==Phase::Failed;
     const bool inCall=active||phase==Phase::Waiting;
     strip->setVisible(phase!=Phase::Idle);
-    if(optionsPanel)testMic->setEnabled(phase==Phase::Idle||failed);
+    if(optionsPanel){
+        testMic->setEnabled(phase==Phase::Idle||failed);
+        refreshVerificationOptions();
+    }
     verifyButton->setVisible(phase==Phase::Waiting && !challenge.isEmpty());
     peopleButton->setVisible(inCall);
     quality->setVisible(inCall&&!quality->text().isEmpty());
@@ -135,17 +139,18 @@ void VoiceController::draw(){
     if(phase==Phase::Idle)return;
     QString title,sub,colour="#efbf74";
     const bool open=!muted&&!blocked&&!deaf;
+    const auto pendingMic=!open?"Mic off":requireCodes?"Mic off until verified":"Mic on when ready";
     switch(phase){
     case Phase::Idle:return;
-    case Phase::Joining:title="Connecting…";sub=open?"Mic off until verified":"Mic off";break;
+    case Phase::Joining:title="Connecting…";sub=pendingMic;break;
     case Phase::Waiting:
         title=challenge.isEmpty()?"Securing voice":"Verify participants";
-        sub=open?"Mic off until verified":"Mic off";
+        sub=pendingMic;
         break;
     case Phase::Active:
         title=chat->compactMode?"Connected":"Voice connected";colour="#71e3ad";
         sub=!detail.isEmpty()?detail:deaf?"Deafened":blocked?"Listen only":muted?"Muted":"Mic on";
-        if(detail.isEmpty()&&!chat->compactMode)sub+="  ·  Verified";
+        if(detail.isEmpty()&&!chat->compactMode)sub+=(requireCodes?"  ·  Verified":"  ·  Encrypted");
         break;
     case Phase::Reconnecting:title="Reconnecting…";sub="Mic off";break;
     case Phase::Failed:title="Voice unavailable";colour="#ff9999";sub=detail;break;

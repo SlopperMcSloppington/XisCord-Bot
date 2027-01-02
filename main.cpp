@@ -47,7 +47,7 @@ int checkRuntime(){
     QProcess check;
     check.start(worker.absoluteFilePath(),QStringList{"--check"});
     if(!check.waitForFinished(4000) || check.exitStatus()!=QProcess::NormalExit ||
-       check.exitCode()!=0 || check.readAllStandardOutput().trimmed()!="xiscord-3-guild-audio-v3")
+       check.exitCode()!=0 || check.readAllStandardOutput().trimmed()!="xiscord-3-guild-audio-v4")
         return fail("Cannot run the bot audio worker. Extract XisCord 3 into a fresh folder and check Opus, libpulseaudio and OpenSSL 3.");
     if(!QSslSocket::supportsSsl())return fail("Qt 5 TLS unavailable. Check qt5-network and OpenSSL.");
     if(!g_tls_backend_supports_tls(g_tls_backend_get_default()))

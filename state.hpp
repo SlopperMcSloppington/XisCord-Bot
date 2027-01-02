@@ -16,6 +16,8 @@ public:
     ~BotState();
     bool valid() const {return dir>=0;}
     bool acquire();
+    bool requireVoiceCodes(const QString &bot) const;
+    bool setVoiceCodes(const QString &bot,bool required);
     FILE *newLog(QString &name);
     bool latestLog(QByteArray &tail) const;
     QVariant value(const QString &key,QVariant fallback={}) const {return values.value(key,fallback);}

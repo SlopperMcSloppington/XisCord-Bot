@@ -147,6 +147,7 @@ fn independent_peer_check_requires_exact_members_and_current_codes() {
     assert!(!check.verified());
     check.submit(&a, proof(serial,22,digits.clone())).unwrap();
     assert!(check.verified());
+    assert_eq!(check.audio_status(trust::Policy::RequireCodes), Some("verified"));
     check.clear();
     assert!(!check.verified());
     assert!(check.begin(&a, both, both).unwrap());
@@ -169,7 +170,38 @@ fn reject_proposal_outside_main_gateway_roster() {
     payload.extend(add_proposal(&peer.create_key_package().unwrap(), &signer));
     assert!(media::proposals(&mut local,&payload,&[21,23]).is_err());
 }
-fn authorize(ctrl: &Controls, peer: &DaveSession, generation: u64) {
+#[test]
+fn automatic_calls_require_matching_encrypted_members_and_never_claim_verification() {
+    use trust::Policy::{self, Automatic, RequireCodes};
+    assert_eq!(Policy::parse(&json!(false)).unwrap(), Automatic);
+    assert_eq!(Policy::parse(&json!(true)).unwrap(), RequireCodes);
+    assert!(Policy::parse(&Value::Null).is_err());
+    assert!(Policy::parse(&json!("false")).is_err());
+    let (a, b) = setup();
+    let both = &[21, 22];
+    let mut check = trust::Check::default();
+    assert!(check.audio_status(Automatic).is_none());
+    assert!(!check.begin(&a, &[21], both).unwrap());
+    assert!(check.audio_status(Automatic).is_none());
+    assert!(!check.begin(&a, both, &[21, 21]).unwrap());
+    assert!(!check.begin(&a, both, &[21, 23]).unwrap());
+    assert!(check.audio_status(Automatic).is_none());
+    assert!(check.begin(&a, both, &[22, 21]).unwrap());
+    assert_eq!(check.audio_status(Automatic), Some("encrypted"));
+    assert_eq!(Some(check.privacy_code()), b.voice_privacy_code());
+    assert!(!check.verified() && check.audio_status(RequireCodes).is_none());
+    check.clear();
+    assert!(check.audio_status(Automatic).is_none() && check.privacy_code().is_empty());
+}
+fn authorize(ctrl: &Controls, peer: &DaveSession, generation: u64, require_codes: bool) {
+    if !require_codes {
+        // The desktop has yet to send its unmute command. No challenge or
+        // synthetic proof is needed to obtain encrypted readiness.
+        wait_for_generation(ctrl, generation);
+        assert_eq!(ctrl.challenge.load(Ordering::SeqCst), 0);
+        assert_eq!(ctrl.current(), MUTED);
+        return;
+    }
     for _ in 0..1500 {
         if ctrl.challenge.load(Ordering::SeqCst) == generation {
             break;
@@ -289,7 +321,11 @@ fn allow_only_voice_hosts() {
 }
 #[test]
 fn local_voice_handshake() {
-    with_gateway(false)
+    with_gateway(false, false)
+}
+#[test]
+fn local_voice_handshake_with_member_codes() {
+    with_gateway(false, true)
 }
 
 #[test]
@@ -300,9 +336,10 @@ fn virtual_voice_round_trip() {
     assert!(std::env::var("PULSE_SERVER")
         .unwrap()
         .starts_with("tcp:127.0.0.1:"));
-    with_gateway(true)
+    with_gateway(true, false);
+    with_gateway(true, true);
 }
-fn with_gateway(virtual_audio: bool) {
+fn with_gateway(virtual_audio: bool, require_codes: bool) {
     let srv = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = srv.local_addr().unwrap();
     let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -317,7 +354,7 @@ fn with_gateway(virtual_audio: bool) {
         wire::drive(
             ws,
             fd,
-            json!({"user":"21","channel":"42","guild":"77","ticket":"fixture","session":"local","roster":["21","22"],"virtual_audio":virtual_audio}),
+            json!({"user":"21","channel":"42","guild":"77","ticket":"fixture","session":"local","roster":["21","22"],"require_codes":require_codes,"virtual_audio":virtual_audio}),
             flag,
             true,
         )
@@ -429,7 +466,7 @@ fn with_gateway(virtual_audio: bool) {
     let (first_peer, first_welcome) = invite(&first, &signer, &authority, 7);
     welcome(&mut ws, &first_welcome, 7);
     sync(&mut ws);
-    authorize(&ctrl,&first_peer,1);
+    authorize(&ctrl, &first_peer, 1, require_codes);
     assert!(ctrl.command("hold 1"));
     // One person leaves the bot alone and later comes back. The same
     // voice socket stays open. The server does not send a second opcode 25.
@@ -444,7 +481,7 @@ fn with_gateway(virtual_audio: bool) {
     let (mut other, second_welcome) = invite(&second, &signer, &authority, 8);
     welcome(&mut ws, &second_welcome, 8);
     sync(&mut ws);
-    authorize(&ctrl,&other,2);
+    authorize(&ctrl, &other, 2, require_codes);
     assert!(ctrl.command("hold 1"));
     assert_eq!(ctrl.current(), MUTED);
 
@@ -468,7 +505,7 @@ fn with_gateway(virtual_audio: bool) {
             let (new_peer, new_welcome) = invite(&fresh, &signer, &authority, (seq+1) as u16);
             welcome(&mut ws, &new_welcome, seq+1);
             sync(&mut ws);
-            authorize(&ctrl,&new_peer,generation+1);
+            authorize(&ctrl, &new_peer, generation+1, require_codes);
             assert_eq!(ctrl.current(), MUTED);
             last = fresh;
         }
@@ -553,7 +590,7 @@ fn with_gateway(virtual_audio: bool) {
                     .saturating_duration_since(std::time::Instant::now()),
             );
         }
-        println!("Audible frames after rejoin: {open_heard} open mic, {held_heard} push-to-talk");
+        println!("Audible frames after rejoin (require_codes={require_codes}): {open_heard} open mic, {held_heard} push-to-talk");
         assert!(open_heard > 5 && held_heard > 5 && open_heard + held_heard > 30);
     }
     ctrl.stop();

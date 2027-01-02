@@ -32,7 +32,7 @@ make RELEASE=1 check-audio
 
 The Qt tests use local HTTP replies, a WebSocket fixture and simulated voice events. They check bot identity, saved tokens, offline preview, chat, channel switching, microphone controls, reconnects, state file permissions and bounded GIF playback. The storage tests also cover incorrect passphrases, damaged records and keyring failures.
 
-The Rust tests exercise encrypted voice and DAVE participant verification locally. The additional audio test needs PulseAudio and pactl. It routes a tone through a private virtual device to test two-way audio, mute, push-to-talk and rejoining. No test needs a Discord account.
+The Rust tests exercise encrypted voice and DAVE participant verification locally. The additional audio test needs PulseAudio and pactl. It routes a tone through a private virtual device to test two-way audio, mute, push-to-talk and rejoining in both automatic and participant-code modes. No test needs a Discord account.
 
 ## Offline benchmarks
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! The voice service is not an identity authority. The main Gateway limits
-//! eligible IDs, but even it cannot authorize audio. For each new group the
-//! operator must supply every peer's DAVE verification code independently.
+//! Every call requires DAVE and exact agreement between three rosters.
+//! Automatic calls trust Discord for identity. Only member codes supplied
+//! separately by the operator can establish independent verification.
 use crate::Result;
 use davey::DaveSession;
 use serde_json::Value;
@@ -24,6 +24,24 @@ pub fn roster(list: &Value) -> Result<Vec<u64>> {
         return Err("roster");
     }
     Ok(out)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Policy {
+    Automatic,
+    RequireCodes,
+}
+
+impl Policy {
+    // The desktop always sends an explicit policy. Never infer permission
+    // to start audio from a missing or malformed configuration field.
+    pub fn parse(value: &Value) -> Result<Self> {
+        match value.as_bool() {
+            Some(false) => Ok(Self::Automatic),
+            Some(true) => Ok(Self::RequireCodes),
+            None => Err("setup"),
+        }
+    }
 }
 
 pub struct Proof {
@@ -49,6 +67,16 @@ impl Check {
     }
     pub fn verified(&self) -> bool {
         self.active() && self.pending.is_empty()
+    }
+    pub fn audio_status(&self, policy: Policy) -> Option<&'static str> {
+        match policy {
+            Policy::Automatic if self.active() => Some("encrypted"),
+            Policy::RequireCodes if self.verified() => Some("verified"),
+            _ => None,
+        }
+    }
+    pub fn privacy_code(&self) -> &str {
+        &self.code
     }
     pub fn clear(&mut self) {
         self.total = 0;

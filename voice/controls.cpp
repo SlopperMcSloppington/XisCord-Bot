@@ -88,12 +88,35 @@ void VoiceController::applyRoutes(bool unplugged){
         draw();
     }
 }
+void VoiceController::refreshVerificationOptions(){
+    if(!optionsPanel||!codesBox)return;
+    const bool disconnected=phase==Phase::Idle||phase==Phase::Failed;
+    codesBox->setEnabled(disconnected);
+    const bool pending=phase==Phase::Waiting && requireCodes && !challenge.isEmpty();
+    checkNow->setVisible(pending);
+    if(disconnected){
+        codesHint->setText(requireCodes?
+            "Audio waits until you confirm every participant’s code. Changes to the group require a fresh check.":
+            "Audio starts automatically after encryption and roster checks. Participant identities are supplied by Discord.");
+    }else if(pending){
+        codesHint->setText("Audio is paused. Check the participants before continuing.");
+    }else if(phase==Phase::Active){
+        codesHint->setText(requireCodes?
+            "Participant codes verified. Disconnect to change this setting.":
+            "Encrypted. You can compare the call privacy code outside Discord. Disconnect to change this setting.");
+    }else{
+        codesHint->setText("Waiting for encrypted voice. Disconnect to change this setting.");
+    }
+    const bool haveCode=phase==Phase::Active && !privacyCode.isEmpty();
+    callCode->setText(haveCode?privacyCode:QString());
+    callCode->setVisible(haveCode);
+}
 void VoiceController::showOptions(){
     if(optionsPanel){optionsPanel->raise();optionsPanel->activateWindow();return;}
     auto panel=new QDialog(chat);optionsPanel=panel;
     panel->setAttribute(Qt::WA_DeleteOnClose);
     panel->setWindowTitle("Voice settings");
-    panel->resize(380,400);
+    panel->resize(398,480);
     auto layout=box(panel,false,{18,16,18,16},9);
     auto device=[&](const QString &caption){
         layout->addWidget(label(caption,"name"));
@@ -133,11 +156,39 @@ void VoiceController::showOptions(){
         if(saved.status()!=QSettings::NoError)
             QMessageBox::warning(optionsPanel,"Push to talk","Could not save this setting. Check the microphone mode after restarting.");
     });
+    layout->addWidget(label("Voice privacy","name"));
+    codesBox=new QCheckBox("Require participant codes before audio");
+    codesBox->setObjectName("requireVoiceCodes");
+    codesBox->setChecked(requireCodes);
+    layout->addWidget(codesBox);
+    codesHint=label({},"hint",true);layout->addWidget(codesHint);
+    callCode=label({},"name");callCode->setObjectName("callPrivacyCode");
+    callCode->setAccessibleName("Call privacy code");
+    callCode->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);
+    layout->addWidget(callCode);
+    checkNow=new QPushButton("Verify voice…");layout->addWidget(checkNow);
+    connect(checkNow,&QPushButton::clicked,this,&VoiceController::showVerification);
+    connect(codesBox,&QCheckBox::clicked,panel,[this](bool value){
+        if(phase!=Phase::Idle&&phase!=Phase::Failed){
+            codesBox->setChecked(requireCodes);return;
+        }
+        if(botOptions().setVoiceCodes(user,value)){
+            requireCodes=value;
+            refreshVerificationOptions();
+        }else{
+            // If storage is inaccessible, err on the side of requiring codes.
+            requireCodes=botOptions().requireVoiceCodes(user)||value;
+            codesBox->setChecked(requireCodes);
+            refreshVerificationOptions();
+            QMessageBox::warning(optionsPanel,"Voice privacy","Could not save this setting. Check the private state folder and confirm your selection before the next call.");
+        }
+    });
+    refreshVerificationOptions();
     layout->addWidget(label("With XisCord focused, use Ctrl+Shift+M to mute and Ctrl+Shift+D to deafen. Changing devices mutes the mic.","hint",true));
     auto done=new QPushButton("Done");layout->addWidget(done);
     connect(done,&QPushButton::clicked,panel,&QDialog::accept);
     connect(panel,&QDialog::finished,this,[this]{
-        stopTest();optionsPanel=nullptr;watchRoutes();
+        stopTest();optionsPanel=nullptr;codesBox=nullptr;watchRoutes();
     });
     watchRoutes();fillDevices();panel->show();
 }

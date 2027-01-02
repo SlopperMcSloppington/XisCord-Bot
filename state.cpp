@@ -88,6 +88,32 @@ bool BotState::acquire(){
     error=QSettings::NoError;
     return true;
 }
+// An empty private marker keeps older clients' strict options.ini format
+// readable. Only a confirmed absence selects automatic voice for this bot.
+bool BotState::requireVoiceCodes(const QString &bot) const{
+    const auto id=bot.toLatin1();
+    if(lock<0 || !userId(id))return true;
+    const auto name="voice-codes-"+id;
+    struct stat s{};
+    return ::fstatat(dir,name.constData(),&s,AT_SYMLINK_NOFOLLOW)==0 || errno!=ENOENT;
+}
+bool BotState::setVoiceCodes(const QString &bot,bool required){
+    const auto id=bot.toLatin1();
+    if(lock<0 || !userId(id))return false;
+    const auto name="voice-codes-"+id;
+    struct stat s{};
+    if(::fstatat(dir,name.constData(),&s,AT_SYMLINK_NOFOLLOW)==0){
+        if(!regular(s,0))return false;
+        if(required)return true;
+        if(::unlinkat(dir,name.constData(),0))return false;
+    }else{
+        if(errno!=ENOENT)return false;
+        if(!required)return true;
+        File file(::openat(dir,name.constData(),flags|O_WRONLY|O_CREAT|O_EXCL,0600));
+        if(!checked(file.fd,0)||::fsync(file.fd))return false;
+    }
+    return ::fsync(dir)==0;
+}
 FILE *BotState::newLog(QString &name){
     if(lock<0)return nullptr;
     auto file="bot-"+suffix()+".log";

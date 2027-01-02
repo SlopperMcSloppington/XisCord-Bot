@@ -42,7 +42,7 @@ bot: build/bot/xiscord-bot build/bot/xiscord-bot-audio
 build/bot/xiscord-bot-audio: $(wildcard $(RUSTDIR)/src/*.rs) $(RUSTDIR)/Cargo.toml $(RUSTDIR)/Cargo.lock
 	cd $(RUSTDIR) && $(CARGO) build --release --locked
 	install -Dm755 $(RUSTBIN) $@
-	@test "$$($@ --check)" = xiscord-3-guild-audio-v3
+	@test "$$($@ --check)" = xiscord-3-guild-audio-v4
 build/bot/xiscord-bot: $(OBJECTS) build/main.o
 	@mkdir -p $(@D)
 	$(CXX) $(LDFLAGS) $^ $(LDLIBS) -o $@
